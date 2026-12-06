@@ -1,6 +1,7 @@
 package calc
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -14,6 +15,9 @@ func formatValue(v Value, local *time.Location) string {
 	}
 	if v.Percent {
 		return formatNum(v.Num*100) + "%"
+	}
+	if c, ok := colorHex(v); ok {
+		return c
 	}
 	if v.Format == FmtDec && len(v.Unit) > 0 && v.Unit[0].U.Currency != "" && v.Unit[0].Pow == 1 {
 		return unitText(v.Unit[1:], formatMoney(v.Num, v.Unit[0].U.Currency))
@@ -30,11 +34,12 @@ func formatValue(v Value, local *time.Location) string {
 }
 
 // intBases are the formats that show a whole number in a base; a value that is not a whole
-// number in int64 range (255 in hex, then / 2) falls back to decimal.
+// number in int64 range (255 in hex, then / 2) falls back to decimal. A color out of range
+// (#FFFFFF + 1) shows in hex.
 var intBases = map[NumFormat]struct {
 	base   int
 	prefix string
-}{FmtHex: {16, "0x"}, FmtBin: {2, "0b"}, FmtOct: {8, "0o"}, FmtInt: {10, ""}}
+}{FmtHex: {16, "0x"}, FmtBin: {2, "0b"}, FmtOct: {8, "0o"}, FmtInt: {10, ""}, FmtColor: {16, "0x"}}
 
 func formatPlain(x float64, f NumFormat) string {
 	if f == FmtSci {
@@ -55,6 +60,19 @@ func wholeInt(x float64) (int64, bool) {
 		return 0, false
 	}
 	return int64(r), true
+}
+
+// colorHex renders v as #RRGGBB when it is a color: a unitless whole number from 0 to
+// 0xFFFFFF in color format.
+func colorHex(v Value) (string, bool) {
+	if v.Kind != KindNumber || v.Format != FmtColor || v.Percent || len(v.Unit) > 0 {
+		return "", false
+	}
+	n, ok := wholeInt(v.Num)
+	if !ok || n < 0 || n > 0xFFFFFF {
+		return "", false
+	}
+	return fmt.Sprintf("#%06X", n), true
 }
 
 func formatInt(n int64, base int, prefix string) string {

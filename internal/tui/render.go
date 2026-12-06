@@ -87,6 +87,9 @@ func newLayout(width, height int, results []calc.LineResult) layout {
 	widest := 0
 	for _, r := range results {
 		w := uniseg.StringWidth(r.Text)
+		if r.Color != "" {
+			w += swatchW
+		}
 		if r.Err != nil {
 			w = max(w, 1) // room for ⚠
 		}
@@ -216,8 +219,15 @@ func renderText(b *strings.Builder, line []rune, spans []calc.Span, from, width,
 	seg.flush()
 }
 
+// swatch is drawn in a color result's color in front of it; swatchW is its width.
+const (
+	swatch  = "██ "
+	swatchW = 3
+)
+
 // renderResult writes the results column: one gap column, the right-aligned result, one margin
-// column. A result wider than the column keeps its tail behind a leading "…".
+// column. A color result has a swatch in front when it fits. A result wider than the column
+// keeps its tail behind a leading "…".
 func renderResult(b *strings.Builder, res calc.LineResult, resW int, isCursor bool, th *theme) {
 	if resW <= 0 {
 		return
@@ -233,7 +243,14 @@ func renderResult(b *strings.Builder, res calc.LineResult, resW int, isCursor bo
 	inner := max(0, resW-2)
 	text = truncateLeft(text, inner)
 	tw := uniseg.StringWidth(text)
-	b.WriteString(fill.Render(strings.Repeat(" ", resW-1-tw)))
+	sw := 0
+	if res.Color != "" && tw+swatchW <= inner {
+		sw = swatchW
+	}
+	b.WriteString(fill.Render(strings.Repeat(" ", resW-1-tw-sw)))
+	if sw > 0 {
+		b.WriteString(fill.Foreground(lipgloss.Color(res.Color)).Render(swatch))
+	}
 	if text != "" {
 		b.WriteString(style.Render(text))
 	}

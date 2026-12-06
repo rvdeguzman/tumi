@@ -26,6 +26,7 @@ type token struct {
 	text       string
 	low        string // lowercase text, words only
 	num        float64
+	format     NumFormat // how a number literal displays: 0xFF stays hex, #FF8800 a color
 	ymd        [3]int
 	start, end int      // rune offsets in the line
 	parts      [][2]int // per-word rune ranges of a merged multi-word token
@@ -112,7 +113,10 @@ func lex(rs []rune, from int) (toks []*token, comments []Span) {
 			toks = append(toks, newWord(rs, i, i+1))
 			i++
 		default:
-			t := lexOp(rs, i)
+			t := lexColor(rs, i)
+			if t == nil {
+				t = lexOp(rs, i)
+			}
 			switch t.text {
 			case "(":
 				parens = append(parens, len(toks) > 0 && isFunctionName(toks[len(toks)-1]))
@@ -139,6 +143,27 @@ func trimmedEnd(rs []rune) int {
 func newWord(rs []rune, i, j int) *token {
 	s := string(rs[i:j])
 	return &token{kind: tWord, text: s, low: strings.ToLower(s), start: i, end: j}
+}
+
+// lexColor reads a #RGB or #RRGGBB color starting at rs[i] as its 24-bit number, or returns
+// nil when rs[i] does not start one.
+func lexColor(rs []rune, i int) *token {
+	if rs[i] != '#' {
+		return nil
+	}
+	k := i + 1
+	for k < len(rs) && digitOK(rs[k], 16) {
+		k++
+	}
+	digits := rs[i+1 : k]
+	if len(digits) != 3 && len(digits) != 6 || k < len(rs) && isWordRune(rs[k]) {
+		return nil
+	}
+	if len(digits) == 3 {
+		digits = []rune{digits[0], digits[0], digits[1], digits[1], digits[2], digits[2]}
+	}
+	v, _ := strconv.ParseUint(string(digits), 16, 32)
+	return &token{kind: tNum, num: float64(v), format: FmtColor, start: i, end: k}
 }
 
 func lexOp(rs []rune, i int) *token {
@@ -200,6 +225,7 @@ func lexNumber(rs []rune, i int, grouping bool) *token {
 	// 0xFF, 0b1010, 0o17
 	if rs[i] == '0' && j == i+1 {
 		base := map[rune]int{'x': 16, 'X': 16, 'b': 2, 'B': 2, 'o': 8, 'O': 8}[at(i+1)]
+		format := [17]NumFormat{2: FmtBin, 8: FmtOct, 16: FmtHex}[base]
 		if base != 0 && digitOK(at(i+2), base) {
 			k := i + 2
 			for k < len(rs) && (digitOK(rs[k], base) || rs[k] == '_') {
@@ -208,7 +234,7 @@ func lexNumber(rs []rune, i int, grouping bool) *token {
 			v, err := strconv.ParseUint(strings.ReplaceAll(string(rs[i+2:k]), "_", ""), base, 64)
 			if err == nil || errors.Is(err, strconv.ErrRange) {
 				t := tok(tNum, k)
-				t.num = float64(v)
+				t.num, t.format = float64(v), format
 				if err != nil {
 					t.err = errTooLarge
 				}

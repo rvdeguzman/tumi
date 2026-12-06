@@ -46,7 +46,7 @@ func (e *env) line(s string) LineResult {
 		e.block = nil
 		return LineResult{}
 	}
-	if rs[from] == '#' {
+	if rs[from] == '#' && lexColor(rs, from) == nil {
 		e.block = nil
 		return LineResult{Spans: []Span{{from, trimmedEnd(rs), TokHeader}}}
 	}
@@ -96,6 +96,7 @@ func (e *env) line(s string) LineResult {
 		return res
 	}
 	res.Text = formatValue(v, e.now.Location())
+	res.Color, _ = colorHex(v)
 	e.prev, e.hasPrev = v, true
 	if !e.aggregate {
 		e.block = append(e.block, v)

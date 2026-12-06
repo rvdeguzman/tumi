@@ -85,6 +85,21 @@ func TestRenderEditorTruncatesLongResultOnTheLeft(t *testing.T) {
 	}
 }
 
+func TestRenderEditorSwatchBeforeColorResult(t *testing.T) {
+	ed := NewEditor("#f80\n#ff8800 in dec")
+	results := []calc.LineResult{{Text: "#FF8800", Color: "#FF8800"}, res("16746496")}
+	rows := renderRows(t, ed, results, 30, 3) // resW 12, textW 18
+	want := []string{
+		"#f80              " + " ██ #FF8800 ",
+		"#ff8800 in dec    " + "   16746496 ",
+	}
+	for i := range want {
+		if rows[i] != want[i] {
+			t.Errorf("row %d = %q, want %q", i, rows[i], want[i])
+		}
+	}
+}
+
 func TestRenderEditorLongLines(t *testing.T) {
 	line := "this line is much too long for the text area"
 	ed := NewEditor(line + "\n" + line)

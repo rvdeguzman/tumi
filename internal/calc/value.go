@@ -319,7 +319,8 @@ const (
 	FmtBin
 	FmtOct
 	FmtSci
-	FmtInt // whole number without separators, e.g. a unix timestamp
+	FmtInt   // whole number without separators, e.g. a unix timestamp
+	FmtColor // a whole number from 0 to 0xFFFFFF shown as #RRGGBB
 )
 
 // TimeKind is which parts of a time are shown.

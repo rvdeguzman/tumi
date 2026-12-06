@@ -65,9 +65,9 @@ func TestLines(t *testing.T) {
 		{"1_000", "1,000"},
 		{".5", "0.5"},
 		{"1e3", "1,000"},
-		{"0xFF + 1", "256"},
-		{"0b1010", "10"},
-		{"0o17", "15"},
+		{"0xFF + 1", "0x100"},
+		{"0b1010", "0b1010"},
+		{"0o17", "0o17"},
 		{"3pm", "3:00 PM"},
 		{"3:30pm", "3:30 PM"},
 		{"3:30 pm", "3:30 PM"},
@@ -299,6 +299,33 @@ func TestLines(t *testing.T) {
 		{"1/3", "0.33333333"},
 		{"123456789.123", "123,456,789.1"},
 
+		// Base literals keep their base through arithmetic; the left operand's base wins.
+		{"0xFF + 0x10", "0x10F"},
+		{"2 * 0xFF", "0x1FE"},
+		{"0x10 / 4", "0x4"},
+		{"0x10 / 3", "5.33333333"},
+		{"0b1010 + 0xF", "0b11001"},
+		{"0xF0 | 0x0F", "0xFF"},
+		{"0xFF in dec + 1", "256"},
+		{"$5 * 0x10", "$80"},
+		{"0x10 + $5", "$21"},
+		{"#ff8800 / 2", "#7FC400"},
+
+		// Colors are 24-bit numbers shown as #RRGGBB.
+		{"#ff8800", "#FF8800"},
+		{"#F80", "#FF8800"},
+		{"#f00 + #00f", "#FF00FF"},
+		{"#ff8800 in dec", "16,746,496"},
+		{"#ff8800 in hex", "0xFF8800"},
+		{"16746496 in color", "#FF8800"},
+		{"0xff8800 as colour", "#FF8800"},
+		{"#ffffff + 1", "0x1000000"},
+		{"1.5 in color", errRow},
+		{"2^24 in color", errRow},
+		{"#ff88", ""},
+		{"#ff8800ff", ""},
+		{"# ff8800", ""},
+
 		// A converted value is the left operand of a following operator; a line that fails
 		// as written gives no result instead of dropping a unit or conversion word.
 		{"100 EUR in USD * 2", "$220"},
@@ -446,11 +473,23 @@ func TestErrors(t *testing.T) {
 		{"2024-02-30", "2024-02-30 is not a date"},
 		{"1 << 63", "result out of range"},
 		{"fromunix(1e30)", "date out of range"},
+		{"2^24 in color", "a color is a whole number from #000000 to #FFFFFF"},
 	}
 	for _, r := range rows {
 		got := evalLines(r.in)[0]
 		if got.Err == nil || got.Err.Error() != r.msg || got.Text != "" {
 			t.Errorf("%q: got Text %q Err %v, want error %q", r.in, got.Text, got.Err, r.msg)
+		}
+	}
+}
+
+// Color marks the results a swatch shows, and only those.
+func TestColorResults(t *testing.T) {
+	res := evalLines("#f80", "c = #ff0000", "c + #00f", "0xff8800", "#ffffff + 1", "#ff8800 in dec", "#ff0000 km")
+	want := []string{"#FF8800", "#FF0000", "#FF00FF", "", "", "", ""}
+	for i, r := range res {
+		if r.Color != want[i] {
+			t.Errorf("line %d: Color %q (Text %q), want %q", i, r.Color, r.Text, want[i])
 		}
 	}
 }

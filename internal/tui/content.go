@@ -54,7 +54,9 @@ prev * 12
 
 # Formats
 255 in hex
-0b1010 + 0xF
+0xFF + 0x10
+#ff8800
+#f00 + #00f
 1e6 in sci
 
 # Functions
@@ -80,7 +82,8 @@ var helpSections = []helpSection{
 	{"Crypto", []string{"0.5 BTC in USD", "1 ETH in EUR", "1000 DOGE in USD"}},
 	{"Dates and time zones", []string{"today + 3 weeks", "tomorrow - 1 month", "now in Tokyo", "London time", "3pm PST in Berlin", "fromunix(1700000000)", "now in unix"}},
 	{"Variables and totals", []string{"price = $40", "qty = 3", "price * qty", "prev + 10%", "sum", "avg"}},
-	{"Formats", []string{"255 in hex", "0b1010 + 0xF", "12 in binary", "1e6 in sci", "0x1F << 2"}},
+	{"Formats", []string{"255 in hex", "0xFF + 0x10", "0b1010 + 0xF", "12 in binary", "1e6 in sci", "0x1F << 2"}},
+	{"Colors", []string{"#ff8800", "#f80", "#f00 + #00f", "#ff8800 in dec", "16746496 in color"}},
 	{"Functions and constants", []string{"sqrt 144", "round(pi, 4)", "log(2, 1024)", "max(3, 7)", "gcd(12, 18)", "pi", "e"}},
 	{"Trigonometry (degrees by default)", []string{"sin(30)", "tan 45", "cos(pi rad)", "asin(0.5)", "atan2(1, 1)", "sinh(1)", "rad", "sin(pi/2)", "asin(1)", "deg"}},
 	{"Notation", []string{"# Header line", "Rent: $1,200", "2 + 2 // comment", `"quoted text" 5 + 5`}},
@@ -156,7 +159,11 @@ func helpLines(results []calc.LineResult, width int, th *theme, vimKeys bool) []
 		lines = append(lines, heading(s.title))
 		i++ // the section's header line in helpDoc
 		for _, ex := range s.examples {
-			lines = append(lines, row(ex, results[i].Text, true))
+			line := row(ex, results[i].Text, true)
+			if c := results[i].Color; c != "" && lipgloss.Width(line)+swatchW <= width {
+				line += lipgloss.NewStyle().Foreground(lipgloss.Color(c)).Render(" ██")
+			}
+			lines = append(lines, line)
 			i++
 		}
 		lines = append(lines, "")

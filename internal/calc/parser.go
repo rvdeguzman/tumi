@@ -478,7 +478,7 @@ func (p *parser) primary() Value {
 		if t.err != nil {
 			return p.check(Value{}, t.err)
 		}
-		return number(t.num)
+		return Value{Num: t.num, Format: t.format}
 	case tClock:
 		p.take(TokNumber)
 		return clockToday(now, t.ymd[0], t.ymd[1], t.ymd[2])

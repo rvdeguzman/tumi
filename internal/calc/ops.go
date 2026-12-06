@@ -32,16 +32,28 @@ func add(a, b Value, sign float64) (Value, error) {
 		a.Num += sign * b.Num / 100 // percentage points
 		return a, nil
 	}
+	f := mixFormat(a, b)
 	a, bn, err := align(a, b, true)
 	if err != nil {
 		return Value{}, err
 	}
 	a.Num += sign * bn
 	a.Percent = a.Percent && b.Percent
-	if a.Format == FmtDec {
-		a.Format = b.Format
-	}
+	a.Format = f
 	return a, nil
+}
+
+// mixFormat is the display format of the result of an operation on a and b: the left
+// operand's, unless that is plain decimal, so hex stays hex (0xFF + 1 is 0x100). A plain
+// number's format does not recast a quantity: $5 * 0x10 is $80.
+func mixFormat(a, b Value) NumFormat {
+	switch {
+	case len(a.Unit) == 0 && len(b.Unit) > 0:
+		return b.Format
+	case len(a.Unit) > 0 && len(b.Unit) == 0, a.Format != FmtDec:
+		return a.Format
+	}
+	return b.Format
 }
 
 // align gives a and b a common unit (a's, or b's when a has none) and returns b's
@@ -78,7 +90,7 @@ func mul(a, b Value) (Value, error) {
 	if err != nil {
 		return Value{}, err
 	}
-	return Value{Num: a.Num * b.Num * scale, Unit: u, Percent: a.Percent, Format: a.Format}, nil
+	return Value{Num: a.Num * b.Num * scale, Unit: u, Percent: a.Percent, Format: mixFormat(a, b)}, nil
 }
 
 func div(a, b Value) (Value, error) {
@@ -100,13 +112,14 @@ func div(a, b Value) (Value, error) {
 	if err != nil {
 		return Value{}, err
 	}
-	return Value{Num: a.Num / b.Num * scale, Unit: u, Format: a.Format}, nil
+	return Value{Num: a.Num / b.Num * scale, Unit: u, Format: mixFormat(a, b)}, nil
 }
 
 func mod(a, b Value) (Value, error) {
 	if a.Kind == KindTime || b.Kind == KindTime {
 		return Value{}, errTimeOp
 	}
+	f := mixFormat(a, b)
 	a, bn, err := align(a, b, false)
 	if err != nil {
 		return Value{}, err
@@ -115,6 +128,7 @@ func mod(a, b Value) (Value, error) {
 		return Value{}, errDivZero
 	}
 	a.Num = math.Mod(a.Num, bn)
+	a.Format = f
 	return a, nil
 }
 
@@ -189,7 +203,7 @@ func bitwise(op string, a, b Value) (Value, error) {
 	if op == "<<" && r>>y != x {
 		return Value{}, errRange
 	}
-	return Value{Num: float64(r), Format: a.Format}, nil
+	return Value{Num: float64(r), Format: mixFormat(a, b)}, nil
 }
 
 func bitNot(a Value) (Value, error) {
@@ -221,10 +235,11 @@ func withFormat(v Value, f NumFormat) (Value, error) {
 	if v.Kind == KindTime {
 		return Value{}, errTimeOp
 	}
-	if f == FmtHex || f == FmtBin || f == FmtOct {
-		if _, ok := wholeInt(v.Num); !ok {
-			return Value{}, errors.New("only whole numbers have hex, binary or octal forms")
-		}
+	switch n, whole := wholeInt(v.Num); {
+	case (f == FmtHex || f == FmtBin || f == FmtOct) && !whole:
+		return Value{}, errors.New("only whole numbers have hex, binary or octal forms")
+	case f == FmtColor && (!whole || n < 0 || n > 0xFFFFFF || len(v.Unit) > 0):
+		return Value{}, errors.New("a color is a whole number from #000000 to #FFFFFF")
 	}
 	v.Format, v.Percent = f, false
 	return v, nil

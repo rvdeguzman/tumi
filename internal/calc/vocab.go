@@ -10,6 +10,7 @@ var keywords = map[string]TokenKind{
 	// formats and targets
 	"hex": TokKeyword, "binary": TokKeyword, "bin": TokKeyword, "octal": TokKeyword, "oct": TokKeyword,
 	"sci": TokKeyword, "scientific": TokKeyword, "dec": TokKeyword, "decimal": TokKeyword,
+	"color": TokKeyword, "colour": TokKeyword,
 	"unix": TokKeyword, "timestamp": TokKeyword,
 	// references
 	"prev": TokKeyword, "sum": TokKeyword, "total": TokKeyword, "avg": TokKeyword, "average": TokKeyword,
@@ -50,6 +51,7 @@ var mulWords = map[string]string{
 var formatWords = map[string]NumFormat{
 	"hex": FmtHex, "binary": FmtBin, "bin": FmtBin, "octal": FmtOct, "oct": FmtOct,
 	"sci": FmtSci, "scientific": FmtSci, "dec": FmtDec, "decimal": FmtDec,
+	"color": FmtColor, "colour": FmtColor,
 }
 
 // percentWords: p% of X = X·p, p% on X = X·(1+p), p% off X = X·(1−p).
