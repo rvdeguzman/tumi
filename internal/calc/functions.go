@@ -11,69 +11,78 @@ import (
 type function struct {
 	minArgs, maxArgs int
 	call             func(e *env, args []Value) (Value, error)
+	entrywise        bool
 }
 
 var functions = map[string]function{
-	"sqrt":      {1, 1, func(_ *env, a []Value) (Value, error) { return nthRoot(a[0], 2) }},
-	"cbrt":      {1, 1, func(_ *env, a []Value) (Value, error) { return nthRoot(a[0], 3) }},
-	"root":      {2, 2, rootFn},
-	"abs":       {1, 1, keepUnit(math.Abs)},
-	"ceil":      {1, 1, keepUnit(math.Ceil)},
-	"floor":     {1, 1, keepUnit(math.Floor)},
-	"trunc":     {1, 1, keepUnit(math.Trunc)},
-	"round":     {1, 2, roundFn},
-	"ln":        {1, 1, plain(math.Log)},
-	"log":       {1, 2, logFn},
-	"log2":      {1, 1, plain(math.Log2)},
-	"exp":       {1, 1, plain(math.Exp)},
-	"fact":      {1, 1, func(_ *env, a []Value) (Value, error) { return factorial(a[0]) }},
-	"factorial": {1, 1, func(_ *env, a []Value) (Value, error) { return factorial(a[0]) }},
-	"sin":       {1, 1, trig(func(sin, _ float64) float64 { return sin })},
-	"cos":       {1, 1, trig(func(_, cos float64) float64 { return cos })},
-	"tan":       {1, 1, trig(func(sin, cos float64) float64 { return sin / cos })},
-	"asin":      {1, 1, inverseTrig(math.Asin)},
-	"acos":      {1, 1, inverseTrig(math.Acos)},
-	"atan":      {1, 1, inverseTrig(math.Atan)},
-	"arcsin":    {1, 1, inverseTrig(math.Asin)},
-	"arccos":    {1, 1, inverseTrig(math.Acos)},
-	"arctan":    {1, 1, inverseTrig(math.Atan)},
-	"atan2":     {2, 2, atan2Fn},
-	"sinh":      {1, 1, plain(math.Sinh)},
-	"cosh":      {1, 1, plain(math.Cosh)},
-	"tanh":      {1, 1, plain(math.Tanh)},
-	"asinh":     {1, 1, plain(math.Asinh)},
-	"acosh":     {1, 1, plain(math.Acosh)},
-	"atanh":     {1, 1, plain(math.Atanh)},
-	"min":       {1, -1, extreme(-1)},
-	"max":       {1, -1, extreme(1)},
-	"gcd":       {1, -1, intFold(gcd)},
-	"lcm":       {1, -1, intFold(func(a, b int64) int64 { return a / gcd(a, b) * b })},
-	"fromunix":  {1, 1, fromUnixFn},
+	"sqrt":      {1, 1, func(_ *env, a []Value) (Value, error) { return nthRoot(a[0], 2) }, true},
+	"cbrt":      {1, 1, func(_ *env, a []Value) (Value, error) { return nthRoot(a[0], 3) }, true},
+	"root":      {2, 2, rootFn, true},
+	"abs":       {1, 1, keepUnit(math.Abs), true},
+	"ceil":      {1, 1, keepUnit(math.Ceil), true},
+	"floor":     {1, 1, keepUnit(math.Floor), true},
+	"trunc":     {1, 1, keepUnit(math.Trunc), true},
+	"round":     {1, 2, roundFn, true},
+	"ln":        {1, 1, plain(math.Log), true},
+	"log":       {1, 2, logFn, true},
+	"log2":      {1, 1, plain(math.Log2), true},
+	"exp":       {1, 1, plain(math.Exp), true},
+	"fact":      {1, 1, func(_ *env, a []Value) (Value, error) { return factorial(a[0]) }, true},
+	"factorial": {1, 1, func(_ *env, a []Value) (Value, error) { return factorial(a[0]) }, true},
+	"sin":       {1, 1, trig(func(sin, _ float64) float64 { return sin }), true},
+	"cos":       {1, 1, trig(func(_, cos float64) float64 { return cos }), true},
+	"tan":       {1, 1, trig(func(sin, cos float64) float64 { return sin / cos }), true},
+	"asin":      {1, 1, inverseTrig(math.Asin), true},
+	"acos":      {1, 1, inverseTrig(math.Acos), true},
+	"atan":      {1, 1, inverseTrig(math.Atan), true},
+	"arcsin":    {1, 1, inverseTrig(math.Asin), true},
+	"arccos":    {1, 1, inverseTrig(math.Acos), true},
+	"arctan":    {1, 1, inverseTrig(math.Atan), true},
+	"atan2":     {2, 2, atan2Fn, false},
+	"sinh":      {1, 1, plain(math.Sinh), true},
+	"cosh":      {1, 1, plain(math.Cosh), true},
+	"tanh":      {1, 1, plain(math.Tanh), true},
+	"asinh":     {1, 1, plain(math.Asinh), true},
+	"acosh":     {1, 1, plain(math.Acosh), true},
+	"atanh":     {1, 1, plain(math.Atanh), true},
+	"min":       {1, -1, extreme(-1), false},
+	"max":       {1, -1, extreme(1), false},
+	"gcd":       {1, -1, intFold(gcd), false},
+	"lcm":       {1, -1, intFold(func(a, b int64) int64 { return a / gcd(a, b) * b }), false},
+	"fromunix":  {1, 1, fromUnixFn, false},
 }
 
 // callOnlyFunctions are rows of the function table whose names read as functions only when a
 // call's ( follows: det(A), while "eye" or "I have 3 ones" stays prose.
 var callOnlyFunctions = map[string]function{
-	"det":       {1, 1, scalarResult(det)},
-	"inv":       {1, 1, matrixResult(inverse)},
-	"rref":      {1, 1, matrixResult(func(m Matrix) (Matrix, error) { r, _ := rref(m); return r, nil })},
-	"rank":      {1, 1, scalarResult(rankOf)},
-	"trace":     {1, 1, scalarResult(traceOf)},
-	"tr":        {1, 1, scalarResult(traceOf)},
-	"transpose": {1, 1, matrixResult(func(m Matrix) (Matrix, error) { return m.transpose(), nil })},
-	"solve":     {2, 2, solveFn},
-	"eye":       {1, 2, filled(setDiagonal)},
-	"identity":  {1, 2, filled(setDiagonal)},
-	"zeros":     {1, 2, filled(func(Matrix) {})},
-	"ones":      {1, 2, filled(setOnes)},
-	"diag":      {1, 1, matrixResult(diag)},
-	"dot":       {2, 2, matrixArgs(dotFn)},
-	"cross":     {2, 2, matrixArgs(crossFn)},
-	"norm":      {1, 1, scalarResult(norm)},
-	"eig":       {1, 1, matrixResult(eig)},
-	"size":      {1, 1, matrixArgs(sizeFn)},
-	"rows":      {1, 1, scalarResult(func(m Matrix) (float64, error) { return float64(m.Rows), nil })},
-	"cols":      {1, 1, scalarResult(func(m Matrix) (float64, error) { return float64(m.Cols), nil })},
+	"det":       {1, 1, scalarResult(det), false},
+	"inv":       {1, 1, matrixResult(inverse), false},
+	"rref":      {1, 1, matrixResult(func(m Matrix) (Matrix, error) { r, _ := rref(m); return r, nil }), false},
+	"rank":      {1, 1, scalarResult(rankOf), false},
+	"trace":     {1, 1, scalarResult(traceOf), false},
+	"tr":        {1, 1, scalarResult(traceOf), false},
+	"transpose": {1, 1, matrixResult(func(m Matrix) (Matrix, error) { return m.transpose(), nil }), false},
+	"solve":     {2, 2, solveFn, false},
+	"eye":       {1, 2, filled(setDiagonal), false},
+	"identity":  {1, 2, filled(setDiagonal), false},
+	"zeros":     {1, 2, filled(func(Matrix) {}), false},
+	"ones":      {1, 2, filled(setOnes), false},
+	"diag":      {1, 1, matrixResult(diag), false},
+	"dot":       {2, 2, matrixArgs(dotFn), false},
+	"cross":     {2, 2, matrixArgs(crossFn), false},
+	"norm":      {1, 1, scalarResult(norm), false},
+	"eig":       {1, 1, matrixResult(eig), false},
+	"size":      {1, 1, matrixArgs(sizeFn), false},
+	"rows":      {1, 1, scalarResult(func(m Matrix) (float64, error) { return float64(m.Rows), nil }), false},
+	"cols":      {1, 1, scalarResult(func(m Matrix) (float64, error) { return float64(m.Cols), nil }), false},
+	"sum":       {1, -1, reduceFn(false, false), false},
+	"mean":      {1, -1, reduceFn(false, true), false},
+	"avg":       {1, -1, reduceFn(false, true), false},
+	"average":   {1, -1, reduceFn(false, true), false},
+	"prod":      {1, -1, reduceFn(true, false), false},
+	"argmax":    {1, -1, argExtreme(1), false},
+	"argmin":    {1, -1, argExtreme(-1), false},
+	"softmax":   {1, -1, softmaxFn, false},
 }
 
 func init() { maps.Copy(functions, callOnlyFunctions) }
@@ -92,6 +101,23 @@ func builtin(t *token) (function, bool) {
 func (f function) apply(e *env, name string, args []Value) (Value, error) {
 	if len(args) < f.minArgs || f.maxArgs >= 0 && len(args) > f.maxArgs {
 		return Value{}, fmt.Errorf("wrong number of arguments to %s", name)
+	}
+	if f.entrywise && args[0].Kind == KindMatrix {
+		first := args[0]
+		defer func() { args[0] = first }()
+		m := newMatrix(first.Mat.Rows, first.Mat.Cols)
+		for i, x := range first.Mat.Data {
+			args[0] = number(x)
+			v, err := f.call(e, args)
+			if err != nil {
+				return Value{}, err
+			}
+			if v.Kind != KindNumber || len(v.Unit) != 0 {
+				return Value{}, errors.New("a matrix entry can't hold a unit")
+			}
+			m.Data[i] = v.Num
+		}
+		return matrixValue(m), nil
 	}
 	return f.call(e, args)
 }
@@ -279,13 +305,15 @@ func logFn(_ *env, a []Value) (Value, error) {
 // extreme returns min (sign −1) or max (sign 1), comparing in the first argument's unit.
 func extreme(sign float64) func(*env, []Value) (Value, error) {
 	return func(_ *env, a []Value) (Value, error) {
-		best := a[0]
-		if best.Kind != KindNumber {
-			return Value{}, errPlain
-		}
-		for _, v := range a[1:] {
+		var best Value
+		first := true
+		for v := range entries(a) {
 			if v.Kind != KindNumber {
 				return Value{}, errPlain
+			}
+			if first {
+				best, first = v, false
+				continue
 			}
 			_, x, err := align(best, v, false)
 			if err != nil {

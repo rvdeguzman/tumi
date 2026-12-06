@@ -8,6 +8,7 @@ tumi is a calculator notepad for the terminal, modeled on [Numi](https://numi.ap
 - Currencies and crypto use live rates, which tumi caches on disk, for example `$30 + 20 EUR in GBP`.
 - Dates, times and timezones work in arithmetic, for example `now in Tokyo`, `3pm PST` or `Jan 31 + 1 month`.
 - Percentages read as words, for example `20% off $80` or `5% of 300`.
+- Vectors support entrywise functions and statistics, for example `exp([1 2 3])`, `mean([1 2 3])` or `softmax([1 2 3])`.
 - Documents can use variables, labels, `prev`, `sum` and `avg`, functions, and trig with a degree or radian mode.
 - Numbers can show in hex, binary or color form, for example `255 in hex` or `#FF8800`.
 
