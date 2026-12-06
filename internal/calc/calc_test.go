@@ -9,7 +9,7 @@ import (
 var (
 	nyc, _   = time.LoadLocation("America/New_York")
 	testNow  = time.Date(2026, 12, 6, 15, 4, 0, 0, nyc)
-	testRate = Rates{USDPer: map[string]float64{"EUR": 1.10, "GBP": 1.25, "JPY": 0.0067, "BTC": 100000, "CHF": 1.12}}
+	testRate = Rates{USDPer: map[string]float64{"EUR": 1.10, "GBP": 1.25, "JPY": 0.0067, "BTC": 100000, "CHF": 1.12, "PHP": 0.0175}}
 )
 
 func evalLines(lines ...string) []LineResult {
@@ -93,6 +93,8 @@ func TestLines(t *testing.T) {
 		{"£5 + 10 GBP", "£15"},
 		{"¥1000 in USD", "$6.70"},
 		{"₹100", "₹100"},
+		{"₱100 in USD", "$1.75"},
+		{"$1.75 in PHP", "₱100"},
 		{"₿0.5", "0.5 BTC"},
 
 		// Conversion operators.

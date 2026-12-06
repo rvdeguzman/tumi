@@ -19,6 +19,7 @@ var currencyAliases = []struct {
 	{"TRY", n("₺", "lira")},
 	{"CHF", n("franc", "francs", "chf")},
 	{"MXN", n("peso", "pesos")},
+	{"PHP", n("₱")},
 	{"BRL", n("real", "reais")},
 	{"CAD", n("cad")},
 	{"AUD", n("aud")},
@@ -35,7 +36,7 @@ var cryptoCodes = map[string]bool{
 
 // currencySymbols are the fiat currencies shown with a prefix symbol.
 var currencySymbols = map[string]string{
-	"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "INR": "₹", "KRW": "₩",
+	"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "INR": "₹", "KRW": "₩", "PHP": "₱",
 }
 
 // isoCodes are the active ISO 4217 codes. They are currencies even with no rate, so 100 SEK
@@ -51,7 +52,7 @@ var isoCodes = strings.Fields(`
 	ZWL`)
 
 // currencyRunes are the single-rune currency symbols the lexer splits off as words.
-const currencyRunes = "$€£¥₹₽₩₺₿"
+const currencyRunes = "$€£¥₹₽₩₺₿₱"
 
 var currencyExact, currencyNames = buildCurrencies()
 
