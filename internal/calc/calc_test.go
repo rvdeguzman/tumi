@@ -267,7 +267,7 @@ func TestLines(t *testing.T) {
 		{"2026-12-25 - today", "19 d"},
 		{"5pm - 3:30pm", "1.5 h"},
 		{"fromunix(1700000000)", "Tue, Nov 14, 2023 at 5:13 PM"},
-		{"now in unix", "1,796,587,440"},
+		{"now in unix", "1796587440"},
 		{"3pm PST in Berlin", "12:00 AM CET"},
 		{"time in Tokyo", "5:04 AM JST"},
 		{"Tokyo time", "5:04 AM JST"},

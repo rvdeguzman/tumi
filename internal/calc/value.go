@@ -262,6 +262,7 @@ const (
 	FmtBin
 	FmtOct
 	FmtSci
+	FmtInt // whole number without separators, e.g. a unix timestamp
 )
 
 // TimeKind is which parts of a time are shown.

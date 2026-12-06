@@ -95,7 +95,7 @@ func toUnix(v Value) (Value, error) {
 	if v.Kind != KindTime {
 		return Value{}, errors.New("only times convert to unix time")
 	}
-	return number(float64(v.Time.UnixNano()) / 1e9), nil
+	return Value{Num: float64(v.Time.Unix()), Format: FmtInt}, nil
 }
 
 func fromUnix(x float64, loc *time.Location) Value {

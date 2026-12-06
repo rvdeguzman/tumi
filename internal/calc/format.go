@@ -39,6 +39,8 @@ func formatPlain(x float64, f NumFormat) string {
 		return formatInt(x, 8, "0o")
 	case FmtSci:
 		return formatSci(x)
+	case FmtInt:
+		return formatInt(x, 10, "")
 	}
 	return formatNum(x)
 }
