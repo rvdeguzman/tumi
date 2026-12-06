@@ -10,7 +10,8 @@ import (
 	"unicode"
 )
 
-// env is the state that flows down a document: variables, prev and the sum/avg block.
+// env is the state that flows down a document: variables, prev, the sum/avg block and the
+// angle mode.
 type env struct {
 	now   time.Time
 	rates Rates
@@ -22,10 +23,12 @@ type env struct {
 	block   []Value // values since the last blank line or header
 
 	aggregate bool // the parse reads sum or avg, so its result stays out of the block
+
+	angle *BaseUnit // unit of plain trig arguments and inverse trig results: ° until a rad line
 }
 
 func evalDocument(r Rates, lines []string, now time.Time) []LineResult {
-	e := &env{now: now, rates: r, vars: map[string]Value{}, money: map[string]*BaseUnit{}}
+	e := &env{now: now, rates: r, vars: map[string]Value{}, money: map[string]*BaseUnit{}, angle: units.sym["°"]}
 	out := make([]LineResult, len(lines))
 	for i, l := range lines {
 		out[i] = e.line(l)
@@ -53,7 +56,15 @@ func (e *env) line(s string) LineResult {
 		from = end
 	}
 	toks, comments := lex(rs, from)
-	v, ok, err := e.statement(toks)
+	var v Value
+	var ok bool
+	var err error
+	if mode, isMode := angleMode(toks); isMode {
+		e.angle = units.sym[mode]
+		toks[0].hl = TokKeyword
+	} else {
+		v, ok, err = e.statement(toks)
+	}
 	spans = append(spans, comments...)
 	for _, t := range toks {
 		if t.parts == nil {
@@ -90,6 +101,15 @@ func (e *env) line(s string) LineResult {
 		e.block = append(e.block, v)
 	}
 	return res
+}
+
+// angleMode reports whether toks is a lone angle mode word such as rad or degrees.
+func angleMode(toks []*token) (string, bool) {
+	if len(toks) != 1 || toks[0].kind != tWord {
+		return "", false
+	}
+	mode, ok := angleModes[toks[0].low]
+	return mode, ok
 }
 
 // labelEnd finds a leading "text:" label: text starts with a letter and the colon is not

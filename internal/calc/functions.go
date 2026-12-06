@@ -27,18 +27,22 @@ var functions = map[string]function{
 	"exp":       {1, 1, plain(math.Exp)},
 	"fact":      {1, 1, func(_ *env, a []Value) (Value, error) { return factorial(a[0]) }},
 	"factorial": {1, 1, func(_ *env, a []Value) (Value, error) { return factorial(a[0]) }},
-	"sin":       {1, 1, trig(math.Sin)},
-	"cos":       {1, 1, trig(math.Cos)},
-	"tan":       {1, 1, trig(math.Tan)},
+	"sin":       {1, 1, trig(func(sin, _ float64) float64 { return sin })},
+	"cos":       {1, 1, trig(func(_, cos float64) float64 { return cos })},
+	"tan":       {1, 1, trig(func(sin, cos float64) float64 { return sin / cos })},
 	"asin":      {1, 1, inverseTrig(math.Asin)},
 	"acos":      {1, 1, inverseTrig(math.Acos)},
 	"atan":      {1, 1, inverseTrig(math.Atan)},
 	"arcsin":    {1, 1, inverseTrig(math.Asin)},
 	"arccos":    {1, 1, inverseTrig(math.Acos)},
 	"arctan":    {1, 1, inverseTrig(math.Atan)},
+	"atan2":     {2, 2, atan2Fn},
 	"sinh":      {1, 1, plain(math.Sinh)},
 	"cosh":      {1, 1, plain(math.Cosh)},
 	"tanh":      {1, 1, plain(math.Tanh)},
+	"asinh":     {1, 1, plain(math.Asinh)},
+	"acosh":     {1, 1, plain(math.Acosh)},
+	"atanh":     {1, 1, plain(math.Atanh)},
 	"min":       {1, -1, extreme(-1)},
 	"max":       {1, -1, extreme(1)},
 	"gcd":       {1, -1, intFold(gcd)},
@@ -84,33 +88,69 @@ func keepUnit(f func(float64) float64) func(*env, []Value) (Value, error) {
 	}
 }
 
-// trig takes radians: an angle unit converts to radians, a plain number already is.
-func trig(f func(float64) float64) func(*env, []Value) (Value, error) {
-	return func(_ *env, a []Value) (Value, error) {
-		v := a[0]
-		if v.Kind != KindNumber {
-			return Value{}, errPlain
+var errUndefined = errors.New("undefined")
+
+// trig evaluates f on the sine and cosine of its argument. A sine or cosine within rounding
+// error of zero is zero, so sin(180) is 0 and tan(90) is undefined rather than 1.6e+16.
+func trig(f func(sin, cos float64) float64) func(*env, []Value) (Value, error) {
+	return func(e *env, a []Value) (Value, error) {
+		x, err := e.radians(a[0])
+		if err != nil {
+			return Value{}, err
 		}
-		x := v.Num
-		if len(v.Unit) > 0 {
-			var err error
-			if x, err = convertNum(v.Num, v.Unit, Unit{{units.sym["rad"], 1}}); err != nil {
-				return Value{}, err
-			}
+		sin, cos := math.Sincos(x)
+		tol := 4 * 0x1p-52 * math.Abs(x)
+		if math.Abs(sin) < tol {
+			sin = 0
 		}
-		return number(f(x)), nil
+		if math.Abs(cos) < tol {
+			cos = 0
+		}
+		r := f(sin, cos)
+		if math.IsInf(r, 0) || math.IsNaN(r) {
+			return Value{}, errUndefined
+		}
+		return number(r), nil
 	}
 }
 
-// inverseTrig returns radians as a unit, so asin(1) in deg is 90°.
+// radians reads a trig argument: an angle unit converts, a plain number is in the angle mode.
+func (e *env) radians(v Value) (float64, error) {
+	if v.Kind != KindNumber {
+		return 0, errPlain
+	}
+	u := v.Unit
+	if len(u) == 0 {
+		u = Unit{{e.angle, 1}}
+	}
+	return convertNum(v.Num, u, Unit{{units.sym["rad"], 1}})
+}
+
+// angleValue returns rad radians in the angle mode's unit, so asin(1) is 90° by default.
+func (e *env) angleValue(rad float64) (Value, error) {
+	return convertTo(quantity(rad, Unit{{units.sym["rad"], 1}}), Unit{{e.angle, 1}})
+}
+
 func inverseTrig(f func(float64) float64) func(*env, []Value) (Value, error) {
-	return func(_ *env, a []Value) (Value, error) {
+	return func(e *env, a []Value) (Value, error) {
 		x, err := plainArg(a[0])
 		if err != nil {
 			return Value{}, err
 		}
-		return quantity(f(x), Unit{{units.sym["rad"], 1}}), nil
+		return e.angleValue(f(x))
 	}
+}
+
+func atan2Fn(e *env, a []Value) (Value, error) {
+	y, err := plainArg(a[0])
+	if err != nil {
+		return Value{}, err
+	}
+	x, err := plainArg(a[1])
+	if err != nil {
+		return Value{}, err
+	}
+	return e.angleValue(math.Atan2(y, x))
 }
 
 // nthRoot takes the n-th root; every unit power must divide by n (sqrt of m² is m).

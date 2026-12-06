@@ -243,6 +243,17 @@ func TestLines(t *testing.T) {
 		{"cos(0)", "1"},
 		{"tan(45 deg)", "1"},
 		{"atan(1) in deg", "45°"},
+		// Plain trig arguments are degrees unless a rad line comes first.
+		{"sin(30)", "0.5"},
+		{"sin(180)", "0"},
+		{"cos(90)", "0"},
+		{"tan(90)", errRow},
+		{"sin(pi rad)", "0"},
+		{"sin(1e-20 rad)", "1e-20"},
+		{"asin(0.5)", "30°"},
+		{"acos(0) in rad", "1.57079633 rad"},
+		{"atan2(1, 1)", "45°"},
+		{"acosh(1)", "0"},
 		{"sinh(0)", "0"},
 		{"max(1, 5, 3)", "5"},
 		{"min(5 m, 300 cm)", "3 m"},
@@ -407,6 +418,8 @@ func TestDocuments(t *testing.T) {
 		{"a is a variable", []string{"a = 5", "b = a + 1"}, []string{"5", "6"}},
 		{"sum and avg skip sum lines", []string{"rent = 1200", "food = 300", "sum", "avg"}, []string{"1,200", "300", "1,500", "750"}},
 		{"sum twice", []string{"1", "2", "sum", "sum"}, []string{"1", "2", "3", "3"}},
+		{"angle mode", []string{"sin(90)", "rad", "sin(pi/2)", "asin(1)", "cos(90°)", "degrees", "asin(1)"},
+			[]string{"1", "", "1", "1.57079633 rad", "0", "", "90°"}},
 	}
 	for _, d := range docs {
 		res := NewEngine(testRate).EvalDocument(d.lines, testNow)

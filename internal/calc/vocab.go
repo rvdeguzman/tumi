@@ -29,6 +29,13 @@ var convWords = map[string]bool{"in": true, "into": true, "to": true, "as": true
 // fillers are the keywords besides the word operators that fuzzy parsing may drop.
 var fillers = map[string]bool{"what": true, "is": true}
 
+// angleModes are the words that, alone on a line, set how later lines read plain trig
+// arguments and show inverse trig results; the value is the angle unit's symbol.
+var angleModes = map[string]string{
+	"deg": "°", "degree": "°", "degrees": "°",
+	"rad": "rad", "rads": "rad", "radian": "rad", "radians": "rad",
+}
+
 // addWords are the additive word operators and their sign.
 var addWords = map[string]float64{"plus": 1, "and": 1, "with": 1, "minus": -1, "without": -1}
 
