@@ -95,6 +95,12 @@ func TestLines(t *testing.T) {
 		{"₹100", "₹100"},
 		{"₱100 in USD", "$1.75"},
 		{"$1.75 in PHP", "₱100"},
+		{"100 php in usd", "$1.75"},
+		{"1.75 Usd to php", "₱100"},
+		{"10 cad", "10 CAD"},
+		{"5 TRY", "5 TRY"},
+		{"try 5 + 5", "10"},
+		{"ang 5 + 5", "10"},
 		{"₿0.5", "0.5 BTC"},
 
 		// Conversion operators.
