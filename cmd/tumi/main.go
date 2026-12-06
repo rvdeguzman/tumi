@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +18,10 @@ import (
 )
 
 var version = "0.1.0"
+
+// defaultVim turns vim keys on when nothing says otherwise; `make install VIM=1` sets it with
+// -ldflags "-X main.defaultVim=true".
+var defaultVim = "false"
 
 const usage = `tumi - a calculator notepad that answers every line as you type
 
@@ -39,10 +42,10 @@ Examples:
 Options:
   -h, --help            show this help
   --version             print the version
-  --vim                 vim keys: Normal, Insert and Visual modes, :w :q (F1 lists them)
+  --vim, --no-vim       vim keys on or off: Normal, Insert and Visual modes, :w :q (F1 lists them)
 
 Environment:
-  TUMI_VIM=1            turn vim keys on without --vim
+  TUMI_VIM=1            turn vim keys on without --vim (TUMI_VIM=0 turns them off)
 `
 
 const cliRatesTimeout = 3 * time.Second
@@ -50,7 +53,7 @@ const cliRatesTimeout = 3 * time.Second
 func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
-	args, vim := vimKeys(args, os.Getenv("TUMI_VIM"))
+	args, vim := vimKeys(args, os.Getenv("TUMI_VIM"), defaultVim == "true")
 	if len(args) == 0 {
 		if stdinIsTerminal() {
 			path, err := tui.ScratchPath()
@@ -83,11 +86,25 @@ func run(args []string) int {
 	return evalExpr(strings.Join(args, " "))
 }
 
-// vimKeys removes every --vim from args and reports whether vim keys are on: a --vim was
-// there, or env (TUMI_VIM) is set to anything but "" or "0".
-func vimKeys(args []string, env string) ([]string, bool) {
-	rest := slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "--vim" })
-	return rest, len(rest) < len(args) || env != "" && env != "0"
+// vimKeys removes every --vim and --no-vim from args and reports whether vim keys are on. The
+// last flag wins, else TUMI_VIM (env) when set ("0" is off), else the build default.
+func vimKeys(args []string, env string, def bool) ([]string, bool) {
+	on := def
+	if env != "" {
+		on = env != "0"
+	}
+	rest := make([]string, 0, len(args))
+	for _, a := range args {
+		switch a {
+		case "--vim":
+			on = true
+		case "--no-vim":
+			on = false
+		default:
+			rest = append(rest, a)
+		}
+	}
+	return rest, on
 }
 
 func runTUI(path, seed string, vim bool) int {

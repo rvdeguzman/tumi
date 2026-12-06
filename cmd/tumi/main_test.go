@@ -31,20 +31,26 @@ func TestVimKeysFlagAndEnv(t *testing.T) {
 	cases := []struct {
 		args []string
 		env  string
+		def  bool
 		rest []string
 		on   bool
 	}{
-		{[]string{"--vim"}, "", []string{}, true},
-		{[]string{"--vim", "notes.tumi"}, "", []string{"notes.tumi"}, true},
-		{[]string{"--demo", "--vim"}, "", []string{"--demo"}, true},
-		{[]string{"notes.tumi"}, "1", []string{"notes.tumi"}, true},
-		{[]string{"notes.tumi"}, "0", []string{"notes.tumi"}, false},
-		{[]string{"5", "km"}, "", []string{"5", "km"}, false},
+		{[]string{"--vim"}, "", false, []string{}, true},
+		{[]string{"--vim", "notes.tumi"}, "", false, []string{"notes.tumi"}, true},
+		{[]string{"--demo", "--vim"}, "", false, []string{"--demo"}, true},
+		{[]string{"notes.tumi"}, "1", false, []string{"notes.tumi"}, true},
+		{[]string{"notes.tumi"}, "0", false, []string{"notes.tumi"}, false},
+		{[]string{"5", "km"}, "", false, []string{"5", "km"}, false},
+		{[]string{}, "", true, []string{}, true},
+		{[]string{}, "0", true, []string{}, false},
+		{[]string{"--no-vim"}, "", true, []string{}, false},
+		{[]string{"--no-vim"}, "1", false, []string{}, false},
+		{[]string{"--no-vim", "--vim"}, "", false, []string{}, true},
 	}
 	for _, c := range cases {
-		rest, on := vimKeys(c.args, c.env)
+		rest, on := vimKeys(c.args, c.env, c.def)
 		if !slices.Equal(rest, c.rest) || on != c.on {
-			t.Errorf("vimKeys(%q, TUMI_VIM=%q) = %q, %v; want %q, %v", c.args, c.env, rest, on, c.rest, c.on)
+			t.Errorf("vimKeys(%q, TUMI_VIM=%q, default %v) = %q, %v; want %q, %v", c.args, c.env, c.def, rest, on, c.rest, c.on)
 		}
 	}
 }
