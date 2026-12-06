@@ -370,3 +370,15 @@ func TestVimFlagOffKeepsPlainEditing(t *testing.T) {
 		t.Fatalf("without vim keys typing dd gave %q", got)
 	}
 }
+
+func TestVimLineMotionsSkipGridRows(t *testing.T) {
+	m := gridModel(t, "m3\nab\ncd\nef", 10)
+	m.vim = &vim{}
+	for _, c := range []struct {
+		keys string
+		row  int
+	}{{"j", 1}, {"k", 0}, {"2j", 2}, {"G", 3}, {"gg", 0}, {"3G", 2}} {
+		send(m, keyMsgs(c.keys)...)
+		assertCursorRow(t, m, c.row)
+	}
+}

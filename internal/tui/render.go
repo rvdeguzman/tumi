@@ -82,11 +82,14 @@ type layout struct {
 	editH         int // rows available to the document
 }
 
-// newLayout sizes the results column to min(widest result + 2, 45% of width), at least 12.
+// newLayout sizes the results column to min(widest result row + 2, 45% of width), at least 12.
 func newLayout(width, height int, results []calc.LineResult) layout {
 	widest := 0
 	for _, r := range results {
-		w := uniseg.StringWidth(r.Text)
+		w := 0
+		for k := range lineHeight(r) {
+			w = max(w, uniseg.StringWidth(resultRow(r, k)))
+		}
 		if r.Color != "" {
 			w += swatchW
 		}
@@ -106,16 +109,37 @@ func newLayout(width, height int, results []calc.LineResult) layout {
 	}
 }
 
-// renderEditor draws the document rows: highlighted text left, result right-aligned. sel is
-// the Visual selection to highlight, or nil.
+// lineHeight is how many screen rows a line with result r takes: one per grid row, else 1.
+func lineHeight(r calc.LineResult) int { return max(1, len(r.Rows)) }
+
+// resultRow is the text of screen row k of result r: grid row k, or the one-line text.
+func resultRow(r calc.LineResult, k int) string {
+	if len(r.Rows) > 0 {
+		return r.Rows[k]
+	}
+	return r.Text
+}
+
+// rowHeights returns the lineHeight of every result, for Editor.SetRowHeights.
+func rowHeights(results []calc.LineResult) []int {
+	h := make([]int, len(results))
+	for i, r := range results {
+		h[i] = lineHeight(r)
+	}
+	return h
+}
+
+// renderEditor draws the screen rows of the document from ed.Top(): highlighted text left,
+// result right-aligned. A grid result goes on down the rows below its line, which have no
+// text. sel is the Visual selection to highlight, or nil.
 func renderEditor(b *strings.Builder, ed *Editor, results []calc.LineResult, lay layout, th *theme, sel *span) {
 	lines := ed.Lines()
 	crow, ccol := ed.Cursor()
+	i, sub := ed.lineAt(ed.Top())
 	for y := range lay.editH {
 		if y > 0 {
 			b.WriteByte('\n')
 		}
-		i := ed.Top() + y
 		if i >= len(lines) {
 			b.WriteString(strings.Repeat(" ", lay.width))
 			continue
@@ -124,13 +148,21 @@ func renderEditor(b *strings.Builder, ed *Editor, results []calc.LineResult, lay
 		if i < len(results) {
 			res = results[i]
 		}
-		selFrom, selTo := sel.cols(i, lines[i])
-		if i == crow {
-			renderText(b, lines[i], res.Spans, ed.HScroll(), lay.textW, ccol, selFrom, selTo, &th.curRow)
-			renderResult(b, res, lay.resW, true, th)
-		} else {
-			renderText(b, lines[i], res.Spans, 0, lay.textW, -1, selFrom, selTo, &th.row)
-			renderResult(b, res, lay.resW, false, th)
+		isCursor, st := i == crow, &th.row
+		if isCursor {
+			st = &th.curRow
+		}
+		switch selFrom, selTo := sel.cols(i, lines[i]); {
+		case sub > 0:
+			renderText(b, nil, nil, 0, lay.textW, -1, 0, 0, st)
+		case isCursor:
+			renderText(b, lines[i], res.Spans, ed.HScroll(), lay.textW, ccol, selFrom, selTo, st)
+		default:
+			renderText(b, lines[i], res.Spans, 0, lay.textW, -1, selFrom, selTo, st)
+		}
+		renderResult(b, res, sub, lay.resW, isCursor, th)
+		if sub++; sub == ed.height(i) {
+			i, sub = i+1, 0
 		}
 	}
 }
@@ -225,10 +257,10 @@ const (
 	swatchW = 3
 )
 
-// renderResult writes the results column: one gap column, the right-aligned result, one margin
-// column. A color result has a swatch in front when it fits. A result wider than the column
-// keeps its tail behind a leading "…".
-func renderResult(b *strings.Builder, res calc.LineResult, resW int, isCursor bool, th *theme) {
+// renderResult writes screen row k of a result in the results column: one gap column, the
+// right-aligned text, one margin column. A color result has a swatch in front when it fits.
+// Text wider than the column keeps its tail behind a leading "…".
+func renderResult(b *strings.Builder, res calc.LineResult, k, resW int, isCursor bool, th *theme) {
 	if resW <= 0 {
 		return
 	}
@@ -236,7 +268,7 @@ func renderResult(b *strings.Builder, res calc.LineResult, resW int, isCursor bo
 	if isCursor {
 		fill, style = th.curRow[stPlain], th.curResult
 	}
-	text := res.Text
+	text := resultRow(res, k)
 	if text == "" && res.Err != nil && isCursor {
 		text, style = "⚠", th.warn
 	}

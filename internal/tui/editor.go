@@ -19,8 +19,10 @@ type Editor struct {
 	lines    [][]rune
 	row, col int // col is a rune index into lines[row], 0..len, always on a grapheme boundary
 	want     int // preferred display column for vertical moves; -1 when unset
-	top      int // first visible row
+	top      int // first visible screen row
 	left     int // first visible display column of the cursor line
+
+	heights []int // screen rows each line takes (SetRowHeights); lines past its end take 1
 
 	undo, redo []snapshot
 	group      editGroup // kind of the last edit, for coalescing
@@ -124,6 +126,41 @@ func (e *Editor) HScroll() int { return e.left }
 
 // Version changes whenever the text changes (edits, undo, redo).
 func (e *Editor) Version() int { return e.version }
+
+// SetRowHeights sets how many screen rows each line takes: 1, or more for a line whose result
+// is drawn as a grid. The view scrolls, pages and takes clicks in screen rows; editing still
+// moves by lines.
+func (e *Editor) SetRowHeights(h []int) { e.heights = h }
+
+// height returns how many screen rows line i takes.
+func (e *Editor) height(i int) int {
+	if i < len(e.heights) {
+		return e.heights[i]
+	}
+	return 1
+}
+
+// screenRow returns the first screen row of line i; screenRow(len(lines)) counts every row.
+func (e *Editor) screenRow(i int) int {
+	s := i
+	for _, h := range e.heights[:min(i, len(e.heights))] {
+		s += h - 1
+	}
+	return s
+}
+
+// lineAt returns the line drawn on screen row s and how far below the line's first row s is.
+// A row past the document gives len(lines).
+func (e *Editor) lineAt(s int) (line, sub int) {
+	for i := range e.lines {
+		h := e.height(i)
+		if s < h {
+			return i, s
+		}
+		s -= h
+	}
+	return len(e.lines), s
+}
 
 // ---- editing ----
 
@@ -457,18 +494,30 @@ func (e *Editor) Up() { e.vmove(-1) }
 // Down moves one line down, keeping the preferred display column.
 func (e *Editor) Down() { e.vmove(1) }
 
-// PageUp moves the cursor and the view up by a page of height rows.
+// PageUp moves the view up by a page of height screen rows, and the cursor to the line that
+// many rows above it.
 func (e *Editor) PageUp(height int) {
 	step := max(1, height-1)
 	e.top = max(0, e.top-step)
-	e.vmove(-step)
+	e.pageTo(e.screenRow(e.row)-step, -1)
 }
 
-// PageDown moves the cursor and the view down by a page of height rows.
+// PageDown moves the view down by a page of height screen rows, and the cursor to the line
+// that many rows below it.
 func (e *Editor) PageDown(height int) {
 	step := max(1, height-1)
-	e.top = min(max(0, len(e.lines)-height), e.top+step)
-	e.vmove(step)
+	e.top = min(max(0, e.screenRow(len(e.lines))-height), e.top+step)
+	e.pageTo(e.screenRow(e.row)+step, 1)
+}
+
+// pageTo moves the cursor to the line on screen row s, at least one line in direction dir so
+// a grid taller than the page cannot hold it.
+func (e *Editor) pageTo(s, dir int) {
+	line, _ := e.lineAt(max(0, s))
+	if line == e.row {
+		line += dir
+	}
+	e.vmove(line - e.row)
 }
 
 func (e *Editor) vmove(d int) {
@@ -480,34 +529,57 @@ func (e *Editor) vmove(d int) {
 	e.group = groupNone
 }
 
-// ScrollBy scrolls the view by n rows within a viewport of height rows, dragging the cursor
-// along when it would leave the view.
+// ScrollBy scrolls the view by n screen rows within a viewport of height rows, dragging the
+// cursor along when its line would leave the view: to the first line starting in view, or to
+// the last whose rows fit in it.
 func (e *Editor) ScrollBy(n, height int) {
-	e.top = clamp(e.top+n, 0, max(0, len(e.lines)-height))
-	if r := clamp(e.row, e.top, e.top+height-1); r != e.row {
-		e.vmove(r - e.row)
+	e.top = clamp(e.top+n, 0, max(0, e.screenRow(len(e.lines))-height))
+	bottom := e.top + height
+	s := e.screenRow(e.row)
+	switch {
+	case s < e.top:
+		line, sub := e.lineAt(e.top)
+		if sub > 0 {
+			line++
+		}
+		e.vmove(line - e.row)
+	case s+min(e.height(e.row), height) > bottom:
+		line, _ := e.lineAt(bottom - 1)
+		for start := e.screenRow(line); line > 0 && start+min(e.height(line), height) > bottom; {
+			line--
+			start -= e.height(line)
+		}
+		e.vmove(line - e.row)
 	}
 }
 
-// ClickAt puts the cursor on row at display column x of the rendered view.
+// ClickAt puts the cursor on screen row row at display column x of the rendered view. A click
+// on a grid's lower rows puts it at the end of the grid's line.
 func (e *Editor) ClickAt(row, x int) {
-	if row >= len(e.lines) {
+	line, sub := e.lineAt(max(0, row))
+	switch {
+	case line >= len(e.lines):
 		e.DocEnd()
 		return
+	case sub > 0:
+		e.col = len(e.lines[line])
+	default:
+		if line == e.row {
+			x += e.left
+		}
+		e.col = colAt(e.lines[line], x)
 	}
-	if row == e.row {
-		x += e.left
-	}
-	e.row = max(0, row)
-	e.col = colAt(e.lines[e.row], x)
+	e.row = line
 	e.moved()
 }
 
-// Follow scrolls the view so the cursor is visible in a text area of height rows and width
-// display columns.
+// Follow scrolls the view so the cursor is visible in a text area of height screen rows and
+// width display columns, with all the rows of the cursor line when they fit.
 func (e *Editor) Follow(height, width int) {
 	height, width = max(1, height), max(1, width)
-	e.top = clamp(e.top, max(0, e.row-height+1), min(e.row, max(0, len(e.lines)-height)))
+	s, total := e.screenRow(e.row), e.screenRow(len(e.lines))
+	lastFit := s + min(e.height(e.row), height) - height // top that just shows the line's rows
+	e.top = clamp(e.top, max(0, lastFit), min(s, max(0, total-height)))
 
 	line := e.lines[e.row]
 	x := displayWidth(line[:e.col])

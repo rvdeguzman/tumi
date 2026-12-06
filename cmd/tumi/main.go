@@ -145,11 +145,12 @@ func isDocument(arg string) bool {
 	return false
 }
 
-// evalExpr prints one result per line of expr and fails when the last line has no value.
+// evalExpr prints one result per line of expr and fails when the last line has no value. On a
+// terminal a matrix prints as its grid.
 func evalExpr(expr string) int {
 	lines := strings.Split(strings.ReplaceAll(expr, `\n`, "\n"), "\n")
 	results := evaluate(lines)
-	printResults(results)
+	printResults(os.Stdout, results, term.IsTerminal(os.Stdout.Fd()))
 	switch last := results[len(results)-1]; {
 	case last.Err != nil:
 		return fail(last.Err)
@@ -159,7 +160,8 @@ func evalExpr(expr string) int {
 	return 0
 }
 
-// evalStdin prints one line per input line, empty where a line has no value.
+// evalStdin prints one line per input line, empty where a line has no value; a matrix prints
+// in its one-line form so the output lines up with the input.
 func evalStdin() int {
 	data, err := io.ReadAll(os.Stdin)
 	if err != nil {
@@ -169,17 +171,23 @@ func evalStdin() int {
 	if text == "" {
 		return 0
 	}
-	printResults(evaluate(strings.Split(strings.TrimSuffix(text, "\n"), "\n")))
+	printResults(os.Stdout, evaluate(strings.Split(strings.TrimSuffix(text, "\n"), "\n")), false)
 	return 0
 }
 
-func printResults(results []calc.LineResult) {
+// printResults writes each result's text on its own line, or with grid set, a matrix's grid
+// rows one per line.
+func printResults(w io.Writer, results []calc.LineResult, grid bool) {
 	var b strings.Builder
 	for _, r := range results {
-		b.WriteString(r.Text)
+		if grid && len(r.Rows) > 0 {
+			b.WriteString(strings.Join(r.Rows, "\n"))
+		} else {
+			b.WriteString(r.Text)
+		}
 		b.WriteByte('\n')
 	}
-	os.Stdout.WriteString(b.String())
+	io.WriteString(w, b.String())
 }
 
 func evaluate(lines []string) []calc.LineResult {

@@ -4,7 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"tumi/internal/calc"
 )
 
 func TestDevNullStdinIsEvaluatedNotEdited(t *testing.T) {
@@ -51,6 +54,28 @@ func TestVimKeysFlagAndEnv(t *testing.T) {
 		rest, on := vimKeys(c.args, c.env, c.def)
 		if !slices.Equal(rest, c.rest) || on != c.on {
 			t.Errorf("vimKeys(%q, TUMI_VIM=%q, default %v) = %q, %v; want %q, %v", c.args, c.env, c.def, rest, on, c.rest, c.on)
+		}
+	}
+}
+
+func TestPrintResultsGridOnlyOnATerminal(t *testing.T) {
+	results := []calc.LineResult{
+		{Text: "[1, 2; 3, 4]", Rows: []string{"⎡1  2⎤", "⎣3  4⎦"}},
+		{},
+		{Text: "[1, 0, 2]"},
+	}
+	cases := []struct {
+		grid bool
+		want string
+	}{
+		{true, "⎡1  2⎤\n⎣3  4⎦\n\n[1, 0, 2]\n"},
+		{false, "[1, 2; 3, 4]\n\n[1, 0, 2]\n"},
+	}
+	for _, c := range cases {
+		var b strings.Builder
+		printResults(&b, results, c.grid)
+		if b.String() != c.want {
+			t.Errorf("grid=%v printed %q, want %q", c.grid, b.String(), c.want)
 		}
 	}
 }

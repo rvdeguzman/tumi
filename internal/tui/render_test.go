@@ -25,6 +25,7 @@ func renderRows(t *testing.T, ed *Editor, results []calc.LineResult, width, heig
 func renderRowsTheme(t *testing.T, ed *Editor, results []calc.LineResult, width, height int, th *theme) []string {
 	t.Helper()
 	lay := newLayout(width, height, results)
+	ed.SetRowHeights(rowHeights(results))
 	ed.Follow(lay.editH, lay.textW)
 	var b strings.Builder
 	renderEditor(&b, ed, results, lay, th, nil)
@@ -48,6 +49,7 @@ func TestNewLayoutResultsColumnWidth(t *testing.T) {
 		{"widest + 2", 80, []calc.LineResult{res("$1,234,567.89")}, 15},
 		{"capped at 45%", 80, []calc.LineResult{res(strings.Repeat("9", 50))}, 36},
 		{"error reserves the warning sign", 80, []calc.LineResult{{Err: errors.New("x")}}, 12},
+		{"widest grid row, not the one-line text", 80, []calc.LineResult{grid("[1000, 2000; 3000, 4000]", "⎡1000  2000⎤", "⎣3000  4000⎦")}, 14},
 	}
 	for _, c := range cases {
 		lay := newLayout(c.width, 10, c.results)
@@ -82,6 +84,74 @@ func TestRenderEditorTruncatesLongResultOnTheLeft(t *testing.T) {
 	// resW = 18 (45% of 40): gap, 16 columns of result, margin.
 	if want := "2^70" + strings.Repeat(" ", 18) + " …717,411,303,424 "; rows[0] != want {
 		t.Fatalf("row = %q, want %q", rows[0], want)
+	}
+}
+
+// grid is a matrix result: its one-line text and its grid rows.
+func grid(text string, rows ...string) calc.LineResult {
+	return calc.LineResult{Text: text, Rows: rows}
+}
+
+func TestRenderEditorGridResultsTakeOneRowEach(t *testing.T) {
+	ed := NewEditor("A = [1, 2; 3, 4]\n2 + 2\nB'")
+	results := []calc.LineResult{
+		grid("[1, 2; 3, 4]", "⎡1  2⎤", "⎣3  4⎦"),
+		res("4"),
+		grid("[1, 2.5; 3, -4; 5, 6]", "⎡1  2.5⎤", "⎢3   -4⎥", "⎣5    6⎦"),
+	}
+	rows := renderRows(t, ed, results, 30, 8) // resW 12, textW 18
+
+	blank := strings.Repeat(" ", 18)
+	want := []string{
+		"A = [1, 2; 3, 4]  " + "     ⎡1  2⎤ ",
+		blank + "     ⎣3  4⎦ ",
+		"2 + 2             " + "          4 ",
+		"B'                " + "   ⎡1  2.5⎤ ",
+		blank + "   ⎢3   -4⎥ ",
+		blank + "   ⎣5    6⎦ ",
+		strings.Repeat(" ", 30),
+	}
+	if len(rows) != len(want) {
+		t.Fatalf("got %d rows, want %d: %q", len(rows), len(want), rows)
+	}
+	for i := range want {
+		if rows[i] != want[i] {
+			t.Errorf("row %d = %q, want %q", i, rows[i], want[i])
+		}
+	}
+}
+
+func TestRenderEditorGridRowsShareTheCursorLineBackground(t *testing.T) {
+	ed := NewEditor("M\nN")
+	results := []calc.LineResult{grid("[1; 2]", "⎡1⎤", "⎣2⎦"), grid("[3; 4]", "⎡3⎤", "⎣4⎦")}
+	th := plainTheme()
+	// dots marks every blank cell painted with the cursor line's background.
+	dots := lipgloss.NewStyle().Transform(func(s string) string { return strings.ReplaceAll(s, " ", "·") })
+	th.curRow[stPlain] = dots
+
+	rows := renderRowsTheme(t, ed, results, 20, 5, th) // resW 12, textW 8
+	want := []string{
+		"M·······" + "········⎡1⎤·",
+		"········" + "········⎣2⎦·",
+		"N       " + "        ⎡3⎤ ",
+		"        " + "        ⎣4⎦ ",
+	}
+	for i := range want {
+		if rows[i] != want[i] {
+			t.Errorf("row %d = %q, want %q", i, rows[i], want[i])
+		}
+	}
+}
+
+func TestRenderEditorTruncatesEveryGridRowAlike(t *testing.T) {
+	ed := NewEditor("M")
+	rows := renderRows(t, ed, []calc.LineResult{grid("[1000, 2000; 3000, 4000]", "⎡1000  2000⎤", "⎣3000  4000⎦")}, 20, 3)
+	// resW 12 (the minimum; 45% of 20 is 9): gap, 10 columns of result, margin.
+	want := []string{"M       " + " …00  2000⎤ ", "        " + " …00  4000⎦ "}
+	for i := range want {
+		if rows[i] != want[i] {
+			t.Errorf("row %d = %q, want %q", i, rows[i], want[i])
+		}
 	}
 }
 

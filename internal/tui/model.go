@@ -113,6 +113,7 @@ func tick() tea.Cmd {
 
 func (m *model) eval() {
 	m.results = m.eng.EvalDocument(m.ed.Strings(), m.now())
+	m.ed.SetRowHeights(rowHeights(m.results))
 }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {

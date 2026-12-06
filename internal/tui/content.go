@@ -64,6 +64,19 @@ sqrt 144
 round(pi, 4)
 sin(30)  // degrees; a line with just rad switches to radians
 log(2, 1024)
+
+# Linear algebra
+A = [1, 2; 3, 4]
+det(A)
+inv(A)
+A * [1; 1]
+solve([2, 1; 1, 3], [3; 5])
+
+# Functions and derivatives
+f(x) = x^2 + 3x
+f(2)
+ddx(f(x), 2)
+d2dx(x^3, 2)
 `
 
 // helpSection is one block of the F1 cheat sheet. Examples are evaluated live, in order,
@@ -86,6 +99,8 @@ var helpSections = []helpSection{
 	{"Colors", []string{"#ff8800", "#f80", "#f00 + #00f", "#ff8800 in dec", "16746496 in color"}},
 	{"Functions and constants", []string{"sqrt 144", "round(pi, 4)", "log(2, 1024)", "max(3, 7)", "gcd(12, 18)", "pi", "e"}},
 	{"Trigonometry (degrees by default)", []string{"sin(30)", "tan 45", "cos(pi rad)", "asin(0.5)", "atan2(1, 1)", "sinh(1)", "rad", "sin(pi/2)", "asin(1)", "deg"}},
+	{"Linear algebra", []string{"A = [1, 2; 3, 4]", "det(A)", "inv(A)", "A * [1; 1]", "A'", "rref([1, 2, 3; 4, 5, 6])", "solve([2, 1; 1, 3], [3; 5])", "eig([2, 0; 0, 3])", "cross([1,0,0],[0,1,0])"}},
+	{"Functions and derivatives", []string{"f(x) = x^2 + 3x", "f(2)", "ddx(f(x), 2)", "d2dx(x^3, 2)", "ddx(sin(x), 0)"}},
 	{"Notation", []string{"# Header line", "Rent: $1,200", "2 + 2 // comment", `"quoted text" 5 + 5`}},
 }
 
