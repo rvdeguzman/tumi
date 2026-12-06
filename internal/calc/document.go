@@ -10,12 +10,13 @@ import (
 	"unicode"
 )
 
-// env is the state that flows down a document: variables, prev, the sum/avg block and the
-// angle mode.
+// env is the state that flows down a document: variables, user functions, prev, the sum/avg
+// block and the angle mode.
 type env struct {
 	now   time.Time
 	rates Rates
 	vars  map[string]Value
+	funcs map[string]*userFn
 	money map[string]*BaseUnit // one unit per currency code, created on first use
 
 	prev    Value
@@ -25,10 +26,13 @@ type env struct {
 	aggregate bool // the parse reads sum or avg, so its result stays out of the block
 
 	angle *BaseUnit // unit of plain trig arguments and inverse trig results: ° until a rad line
+
+	calculus int // nesting of ddx/d2dx evaluations, which read trig arguments in radians
+	depth    int // nesting of user function and derivative evaluations
 }
 
 func evalDocument(r Rates, lines []string, now time.Time) []LineResult {
-	e := &env{now: now, rates: r, vars: map[string]Value{}, money: map[string]*BaseUnit{}, angle: units.sym["°"]}
+	e := &env{now: now, rates: r, vars: map[string]Value{}, funcs: map[string]*userFn{}, money: map[string]*BaseUnit{}, angle: units.sym["°"]}
 	out := make([]LineResult, len(lines))
 	for i, l := range lines {
 		out[i] = e.line(l)
@@ -55,7 +59,7 @@ func (e *env) line(s string) LineResult {
 		spans = append(spans, Span{from, end, TokLabel})
 		from = end
 	}
-	toks, comments := lex(rs, from)
+	toks, comments := e.lex(rs, from)
 	var v Value
 	var ok bool
 	var err error
@@ -80,16 +84,8 @@ func (e *env) line(s string) LineResult {
 	if !ok {
 		return res
 	}
-	if err == nil && v.Kind == KindNumber {
-		shown := v.Num // what formatValue prints: a percent shows its fraction times 100
-		if v.Percent {
-			shown *= 100
-		}
-		if math.IsNaN(shown) {
-			err = errors.New("not a number")
-		} else if math.IsInf(shown, 0) {
-			err = errTooLarge
-		}
+	if err == nil {
+		err = displayable(v)
 	}
 	if err != nil {
 		res.Err = err
@@ -97,6 +93,9 @@ func (e *env) line(s string) LineResult {
 	}
 	res.Text = formatValue(v, e.now.Location())
 	res.Color, _ = colorHex(v)
+	if v.Kind == KindMatrix {
+		res.Rows = matrixGrid(v.Mat)
+	}
 	e.prev, e.hasPrev = v, true
 	if !e.aggregate {
 		e.block = append(e.block, v)
@@ -139,14 +138,20 @@ func labelEnd(rs []rune, from int) (int, bool) {
 
 var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// statement evaluates "name = expr" or a bare expression. Assigning a reserved word (a
-// keyword or function name such as total or sqrt) is an error rather than prose.
+// statement evaluates "name = expr", "name(params) = body" or a bare expression. Assigning a
+// reserved word (a keyword or function name such as total or sqrt) is an error rather than
+// prose. A function definition has no result.
 func (e *env) statement(toks []*token) (Value, bool, error) {
+	if params, body, ok := definition(toks); ok {
+		err := e.define(toks, params, body)
+		return Value{}, err != nil, err
+	}
 	if len(toks) >= 2 && isOp(toks[1], "=") && toks[0].kind == tWord && identRe.MatchString(toks[0].text) {
 		name := toks[0]
 		_, isKeyword := keywords[name.low]
 		_, isFn := functions[name.low]
-		if isKeyword || isFn {
+		_, callOnly := callOnlyFunctions[name.low]
+		if isKeyword || isFn && !callOnly {
 			for _, t := range toks {
 				t.hl = e.guess(t)
 			}
@@ -238,10 +243,10 @@ func (e *env) guess(t *token) TokenKind {
 	case tOp:
 		return TokOperator
 	}
-	if e.isVar(t.text) {
+	if t.bound || e.isVar(t.text) {
 		return TokVariable
 	}
-	if _, ok := functions[t.low]; ok {
+	if e.isFn(t) {
 		return TokFunction
 	}
 	if _, ok := constants[t.text]; ok {
@@ -263,6 +268,15 @@ func (e *env) guess(t *token) TokenKind {
 		return TokUnit
 	}
 	return TokText
+}
+
+// isFn reports whether t names a function where it stands: a built-in, or a derivative or user
+// function followed by (.
+func (e *env) isFn(t *token) bool {
+	if _, ok := builtin(t); ok {
+		return true
+	}
+	return t.kind == tWord && t.call && (derivatives[t.low] > 0 || e.funcs[t.text] != nil)
 }
 
 func (e *env) isVar(name string) bool {
@@ -347,20 +361,27 @@ func (e *env) avg() (Value, error) {
 	if err != nil || n == 0 {
 		return v, err
 	}
+	if v.Kind == KindMatrix {
+		return matrixValue(v.Mat.apply(func(x float64) float64 { return x / float64(n) })), nil
+	}
 	v.Num /= float64(n)
 	return v, nil
 }
 
+// blockTotal adds the numbers, or the same-shape matrices, of the current block.
 func (e *env) blockTotal() (Value, int, error) {
 	var acc Value
 	n := 0
 	for _, v := range e.block {
-		if v.Kind != KindNumber {
+		if v.Kind == KindTime {
 			continue
 		}
 		if n == 0 {
 			acc = v
 		} else {
+			if (acc.Kind == KindMatrix) != (v.Kind == KindMatrix) {
+				return Value{}, 0, errors.New("can't add a matrix and a number")
+			}
 			var err error
 			if acc, err = add(acc, v, 1); err != nil {
 				return Value{}, 0, err
@@ -369,4 +390,32 @@ func (e *env) blockTotal() (Value, int, error) {
 		n++
 	}
 	return acc, n, nil
+}
+
+// displayable rejects a result that would print as NaN or infinity.
+func displayable(v Value) error {
+	switch v.Kind {
+	case KindNumber:
+		if v.Percent {
+			return finite(v.Num * 100) // what formatValue prints
+		}
+		return finite(v.Num)
+	case KindMatrix:
+		for _, x := range v.Mat.Data {
+			if err := finite(x); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func finite(x float64) error {
+	switch {
+	case math.IsNaN(x):
+		return errors.New("not a number")
+	case math.IsInf(x, 0):
+		return errTooLarge
+	}
+	return nil
 }

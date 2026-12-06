@@ -3,6 +3,7 @@ package calc
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 )
 
@@ -48,6 +49,44 @@ var functions = map[string]function{
 	"gcd":       {1, -1, intFold(gcd)},
 	"lcm":       {1, -1, intFold(func(a, b int64) int64 { return a / gcd(a, b) * b })},
 	"fromunix":  {1, 1, fromUnixFn},
+}
+
+// callOnlyFunctions are rows of the function table whose names read as functions only when a
+// call's ( follows: det(A), while "eye" or "I have 3 ones" stays prose.
+var callOnlyFunctions = map[string]function{
+	"det":       {1, 1, scalarResult(det)},
+	"inv":       {1, 1, matrixResult(inverse)},
+	"rref":      {1, 1, matrixResult(func(m Matrix) (Matrix, error) { r, _ := rref(m); return r, nil })},
+	"rank":      {1, 1, scalarResult(rankOf)},
+	"trace":     {1, 1, scalarResult(traceOf)},
+	"tr":        {1, 1, scalarResult(traceOf)},
+	"transpose": {1, 1, matrixResult(func(m Matrix) (Matrix, error) { return m.transpose(), nil })},
+	"solve":     {2, 2, solveFn},
+	"eye":       {1, 2, filled(setDiagonal)},
+	"identity":  {1, 2, filled(setDiagonal)},
+	"zeros":     {1, 2, filled(func(Matrix) {})},
+	"ones":      {1, 2, filled(setOnes)},
+	"diag":      {1, 1, matrixResult(diag)},
+	"dot":       {2, 2, matrixArgs(dotFn)},
+	"cross":     {2, 2, matrixArgs(crossFn)},
+	"norm":      {1, 1, scalarResult(norm)},
+	"eig":       {1, 1, matrixResult(eig)},
+	"size":      {1, 1, matrixArgs(sizeFn)},
+	"rows":      {1, 1, scalarResult(func(m Matrix) (float64, error) { return float64(m.Rows), nil })},
+	"cols":      {1, 1, scalarResult(func(m Matrix) (float64, error) { return float64(m.Cols), nil })},
+}
+
+func init() { maps.Copy(functions, callOnlyFunctions) }
+
+// derivatives are ddx and d2dx by derivative order. The parser reads their first argument as
+// an expression to differentiate rather than a value, so they are not rows of the table.
+var derivatives = map[string]int{"ddx": 1, "d2dx": 2}
+
+// builtin returns the built-in function t names at its position.
+func builtin(t *token) (function, bool) {
+	f, ok := functions[t.low]
+	_, callOnly := callOnlyFunctions[t.low]
+	return f, ok && t.kind == tWord && (t.call || !callOnly)
 }
 
 func (f function) apply(e *env, name string, args []Value) (Value, error) {
@@ -121,6 +160,9 @@ func (e *env) radians(v Value) (float64, error) {
 	}
 	u := v.Unit
 	if len(u) == 0 {
+		if e.calculus > 0 {
+			return v.Num, nil // calculus reads radians whatever the angle mode
+		}
 		u = Unit{{e.angle, 1}}
 	}
 	return convertNum(v.Num, u, Unit{{units.sym["rad"], 1}})
@@ -128,6 +170,9 @@ func (e *env) radians(v Value) (float64, error) {
 
 // angleValue returns rad radians in the angle mode's unit, so asin(1) is 90° by default.
 func (e *env) angleValue(rad float64) (Value, error) {
+	if e.calculus > 0 {
+		return number(rad), nil
+	}
 	return convertTo(quantity(rad, Unit{{units.sym["rad"], 1}}), Unit{{e.angle, 1}})
 }
 

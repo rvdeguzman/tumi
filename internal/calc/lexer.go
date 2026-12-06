@@ -32,6 +32,8 @@ type token struct {
 	parts      [][2]int // per-word rune ranges of a merged multi-word token
 	hl         TokenKind
 	err        error // a literal that reads as a number but has no value: overflow, Feb 30
+	call       bool  // a word directly followed by (
+	bound      bool  // the variable of a ddx/d2dx expression
 }
 
 var eof = &token{kind: tEOF}
@@ -47,7 +49,7 @@ func isWordRune(r rune) bool { return unicode.IsLetter(r) || isDigit(r) || r == 
 // opAliases normalizes Unicode operators.
 var opAliases = map[rune]string{'×': "*", '÷': "/", '−': "-", '→': "->", '·': "*", '⋅': "*"}
 
-const opRunes = "+-*/^()%!&|~,=²³"
+const opRunes = "+-*/^()%!&|~,=²³[];\\"
 
 var phrases, maxPhraseWords = buildPhrases()
 
@@ -64,14 +66,14 @@ func buildPhrases() (map[string]bool, int) {
 }
 
 // lex splits rs[from:] into tokens, returning comment and quoted-text spans separately.
-func lex(rs []rune, from int) (toks []*token, comments []Span) {
+func (e *env) lex(rs []rune, from int) (toks []*token, comments []Span) {
 	at := func(i int) rune {
 		if i < len(rs) {
 			return rs[i]
 		}
 		return 0
 	}
-	var parens []bool // per open paren, whether it is a function call's
+	var grouping []bool // per open bracket, whether 1,000 groups digits inside it: not in a call or [ ]
 	for i := from; i < len(rs); {
 		r := rs[i]
 		afterNumber := len(toks) > 0 && toks[len(toks)-1].kind == tNum && toks[len(toks)-1].end == i
@@ -92,7 +94,7 @@ func lex(rs []rune, from int) (toks []*token, comments []Span) {
 			comments = append(comments, Span{i, j, TokComment})
 			i = j
 		case isDigit(r) || r == '.' && isDigit(at(i+1)):
-			t := lexNumber(rs, i, len(parens) == 0 || !parens[len(parens)-1])
+			t := lexNumber(rs, i, len(grouping) == 0 || grouping[len(grouping)-1])
 			toks = append(toks, t)
 			i = t.end
 		case unicode.IsLetter(r) || r == '_':
@@ -119,17 +121,66 @@ func lex(rs []rune, from int) (toks []*token, comments []Span) {
 			}
 			switch t.text {
 			case "(":
-				parens = append(parens, len(toks) > 0 && isFunctionName(toks[len(toks)-1]))
-			case ")":
-				if len(parens) > 0 {
-					parens = parens[:len(parens)-1]
+				call := false
+				if len(toks) > 0 && toks[len(toks)-1].kind == tWord {
+					prev := toks[len(toks)-1]
+					prev.call = true
+					call = e.isFn(prev)
+				}
+				grouping = append(grouping, !call)
+			case "[":
+				grouping = append(grouping, false)
+			case ")", "]":
+				if len(grouping) > 0 {
+					grouping = grouping[:len(grouping)-1]
 				}
 			}
 			toks = append(toks, t)
 			i = t.end
 		}
 	}
-	return mergePhrases(rs, toks), comments
+	toks = mergePhrases(rs, toks)
+	markBound(toks)
+	return toks, comments
+}
+
+// argEnd returns the index of the , or ) that ends the call argument starting at toks[i],
+// skipping nested brackets; len(toks) when none does.
+func argEnd(toks []*token, i int) int {
+	depth := 0
+	for ; i < len(toks); i++ {
+		t := toks[i]
+		switch {
+		case depth == 0 && (isOp(t, ",") || isOp(t, ")")):
+			return i
+		case isOp(t, "("), isOp(t, "["):
+			depth++
+		case isOp(t, ")"), isOp(t, "]"):
+			depth--
+		}
+	}
+	return i
+}
+
+// markBound flags the variable of each ddx/d2dx expression argument (x unless named), so
+// fuzzy parsing keeps it rather than dropping it as an unknown word.
+func markBound(toks []*token) {
+	for i, t := range toks {
+		if t.kind != tWord || !t.call || derivatives[t.low] == 0 {
+			continue
+		}
+		end := argEnd(toks, i+2)
+		name := "x"
+		if end+2 < len(toks) && isOp(toks[end], ",") && toks[end+1].kind == tWord && isOp(toks[end+2], ",") {
+			name = toks[end+1].text
+			toks[end+1].bound = true
+		}
+		for _, b := range toks[i+2 : end] {
+			if b.kind == tWord && b.text == name {
+				b.bound = true
+			}
+		}
+	}
 }
 
 func trimmedEnd(rs []rune) int {
@@ -169,7 +220,7 @@ func lexColor(rs []rune, i int) *token {
 func lexOp(rs []rune, i int) *token {
 	if i+1 < len(rs) {
 		switch two := string(rs[i : i+2]); two {
-		case "<<", ">>", "**", "->":
+		case "<<", ">>", "**", "->", ".*", "./", ".^":
 			return &token{kind: tOp, text: two, start: i, end: i + 2}
 		}
 	}
@@ -185,8 +236,8 @@ func lexOp(rs []rune, i int) *token {
 }
 
 // lexNumber reads a number, ISO date or clock time starting at rs[i]. Comma grouping
-// (1,000,000) applies only when grouping is set, outside a function call's parentheses, so
-// f(1,2) keeps its argument separator.
+// (1,000,000) applies only when grouping is set, outside a function call's parentheses and
+// matrix brackets, so f(1,2) and [1,2] keep their separators.
 func lexNumber(rs []rune, i int, grouping bool) *token {
 	at := func(k int) rune {
 		if k < len(rs) {
@@ -303,11 +354,6 @@ func lexNumber(rs []rune, i int, grouping bool) *token {
 		t.err = errTooLarge
 	}
 	return t
-}
-
-func isFunctionName(t *token) bool {
-	_, ok := functions[t.low]
-	return t.kind == tWord && ok
 }
 
 func digitOK(r rune, base int) bool {

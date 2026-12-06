@@ -21,6 +21,9 @@ const maxUnitPow = 100
 // and b converts into a's unit as a difference (20 °C + 5 K is 25 °C). A percent b scales a:
 // X + 20% = X·1.2.
 func add(a, b Value, sign float64) (Value, error) {
+	if a.Kind == KindMatrix || b.Kind == KindMatrix {
+		return matAdd(a, b, sign)
+	}
 	if a.Kind == KindTime || b.Kind == KindTime {
 		return addTime(a, b, sign)
 	}
@@ -75,6 +78,9 @@ func align(a, b Value, delta bool) (Value, float64, error) {
 }
 
 func mul(a, b Value) (Value, error) {
+	if a.Kind == KindMatrix || b.Kind == KindMatrix {
+		return matMulValues(a, b)
+	}
 	if a.Kind == KindTime || b.Kind == KindTime {
 		return Value{}, errTimeOp
 	}
@@ -94,6 +100,9 @@ func mul(a, b Value) (Value, error) {
 }
 
 func div(a, b Value) (Value, error) {
+	if a.Kind == KindMatrix || b.Kind == KindMatrix {
+		return matDiv(a, b)
+	}
 	if a.Kind == KindTime || b.Kind == KindTime {
 		return Value{}, errTimeOp
 	}
@@ -116,6 +125,9 @@ func div(a, b Value) (Value, error) {
 }
 
 func mod(a, b Value) (Value, error) {
+	if a.Kind == KindMatrix || b.Kind == KindMatrix {
+		return Value{}, errMatrixOp
+	}
 	if a.Kind == KindTime || b.Kind == KindTime {
 		return Value{}, errTimeOp
 	}
@@ -133,6 +145,12 @@ func mod(a, b Value) (Value, error) {
 }
 
 func power(a, b Value) (Value, error) {
+	if a.Kind == KindMatrix {
+		return matPower(a, b)
+	}
+	if b.Kind == KindMatrix {
+		return Value{}, errMatrixOp
+	}
 	if a.Kind == KindTime || b.Kind == KindTime {
 		return Value{}, errTimeOp
 	}
@@ -153,6 +171,9 @@ func power(a, b Value) (Value, error) {
 }
 
 func negate(a Value) (Value, error) {
+	if a.Kind == KindMatrix {
+		return matrixValue(a.Mat.apply(func(x float64) float64 { return -x })), nil
+	}
 	if a.Kind == KindTime {
 		return Value{}, errTimeOp
 	}
@@ -247,6 +268,9 @@ func withFormat(v Value, f NumFormat) (Value, error) {
 
 // percentOf applies p% of/on/off x, or solves p% of/on/off what is x.
 func percentOf(word string, p Value, x Value, what bool) (Value, error) {
+	if x.Kind == KindMatrix {
+		return Value{}, errMatrixOp
+	}
 	if x.Kind == KindTime {
 		return Value{}, errTimeOp
 	}
@@ -264,6 +288,9 @@ func percentOf(word string, p Value, x Value, what bool) (Value, error) {
 
 // asPercent expresses x relative to y: x as a % of y = x/y, on y = (x−y)/y, off y = (y−x)/y.
 func asPercent(word string, x, y Value) (Value, error) {
+	if x.Kind == KindMatrix || y.Kind == KindMatrix {
+		return Value{}, errMatrixOp
+	}
 	if x.Kind == KindTime || y.Kind == KindTime {
 		return Value{}, errTimeOp
 	}

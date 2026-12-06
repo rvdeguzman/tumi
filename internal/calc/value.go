@@ -302,12 +302,13 @@ func superscript(n int) string {
 	return b.String()
 }
 
-// ValueKind tags which half of a Value is meaningful.
+// ValueKind tags which part of a Value is meaningful.
 type ValueKind uint8
 
 const (
 	KindNumber ValueKind = iota
 	KindTime
+	KindMatrix
 )
 
 // NumFormat is how a number is displayed.
@@ -332,7 +333,7 @@ const (
 	Clock
 )
 
-// Value is the result of an expression: a number with unit, or an instant.
+// Value is the result of an expression: a number with unit, an instant, or a matrix.
 type Value struct {
 	Kind ValueKind
 
@@ -345,6 +346,9 @@ type Value struct {
 	// KindTime
 	Time     time.Time
 	TimeKind TimeKind
+
+	// KindMatrix
+	Mat Matrix
 }
 
 func number(x float64) Value { return Value{Num: x} }

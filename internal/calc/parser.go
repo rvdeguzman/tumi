@@ -1,6 +1,7 @@
 package calc
 
 import (
+	"errors"
 	"math"
 	"time"
 )
@@ -16,6 +17,8 @@ type parser struct {
 	toks []*token
 	pos  int
 	err  error
+
+	spaceSep bool // directly inside [ ], where a space also separates entries: [1 -2]
 }
 
 func (p *parser) run() (v Value, ok bool, failPos int) {
@@ -115,7 +118,12 @@ func (p *parser) asPercentPhrase(conv *token) (string, bool) {
 	return w.low, true
 }
 
+// target parses a conversion target and converts v to it. A matrix converts to nothing; the
+// target is still parsed so the line reads as a failed conversion.
 func (p *parser) target(v Value) Value {
+	if v.Kind == KindMatrix {
+		p.check(Value{}, errMatrixOp)
+	}
 	t := p.peek()
 	if isOp(t, "%") {
 		p.take(TokOperator)
@@ -206,16 +214,26 @@ func addSign(t *token) float64 {
 func (p *parser) additive() Value { return p.additiveFrom(p.term()) }
 
 func (p *parser) additiveFrom(v Value) Value {
-	for sign := addSign(p.peek()); sign != 0; sign = addSign(p.peek()) {
+	for sign := addSign(p.peek()); sign != 0 && !p.signedEntry(); sign = addSign(p.peek()) {
 		p.take(TokOperator)
 		v = p.check(add(v, p.term(), sign))
 	}
 	return v
 }
 
+// spaced reports whether whitespace separates the next token from the previous one.
+func (p *parser) spaced() bool { return p.pos > 0 && p.toks[p.pos-1].end < p.peek().start }
+
+// signedEntry reports whether the next token is a sign that starts a new matrix entry rather
+// than subtracting: a space before it and none after, as in [1 -2].
+func (p *parser) signedEntry() bool {
+	t := p.peek()
+	return p.spaceSep && t.kind == tOp && p.spaced() && p.peekAt(1).start == t.end
+}
+
 func mulOp(t *token) string {
 	switch {
-	case isOp(t, "*"), isOp(t, "/"), isOp(t, "%"):
+	case isOp(t, "*"), isOp(t, "/"), isOp(t, "%"), isOp(t, ".*"), isOp(t, "./"), isOp(t, `\`):
 		return t.text
 	case t.kind == tWord:
 		return mulWords[t.low]
@@ -223,7 +241,7 @@ func mulOp(t *token) string {
 	return ""
 }
 
-// term: unary { (* | / | mod | % | times | …) unary | p% (of|on|off) [what is] unary | implicit }
+// term: unary { (* | / | mod | % | .* | ./ | \ | times | …) unary | p% (of|on|off) [what is] unary | implicit }
 func (p *parser) term() Value { return p.termFrom(p.unary()) }
 
 func (p *parser) termFrom(v Value) Value {
@@ -249,6 +267,12 @@ func (p *parser) termFrom(v Value) Value {
 		case "%":
 			p.take(TokOperator)
 			v = p.check(mod(v, p.unary()))
+		case ".*", "./":
+			p.take(TokOperator)
+			v = p.check(elementwise(t.text, v, p.unary()))
+		case `\`:
+			p.take(TokOperator)
+			v = p.check(leftDiv(v, p.unary()))
 		default:
 			if !p.implicitMul() {
 				return v
@@ -258,9 +282,10 @@ func (p *parser) termFrom(v Value) Value {
 	}
 }
 
-// implicitMul: a number or ) directly followed by (, a constant, a variable or a function.
+// implicitMul: a number or ) directly followed by (, a constant, a variable or a function;
+// between matrix entries, a space separates instead: [2 pi] has two entries.
 func (p *parser) implicitMul() bool {
-	if p.pos == 0 {
+	if p.pos == 0 || p.spaceSep && p.spaced() {
 		return false
 	}
 	prev, t := p.toks[p.pos-1], p.peek()
@@ -274,8 +299,7 @@ func (p *parser) implicitMul() bool {
 		return false
 	}
 	_, isConst := constants[t.text]
-	_, isFn := functions[t.low]
-	return isConst || p.env.isVar(t.text) || isFn
+	return isConst || p.env.isVar(t.text) || p.env.isFn(t)
 }
 
 // unary: (- | + | ~) unary | power
@@ -295,17 +319,28 @@ func (p *parser) unary() Value {
 	return p.power()
 }
 
-// power: postfix [ (^ | **) unary ], right-associative and tighter than unary minus.
+// power: postfix [ (^ | ** | .^) unary | ^T ], right-associative and tighter than unary minus.
+// A^T transposes a matrix unless T is a variable.
 func (p *parser) power() Value {
 	v := p.postfix()
-	if t := p.peek(); isOp(t, "^") || isOp(t, "**") {
+	t := p.peek()
+	switch {
+	case (isOp(t, "^") || isOp(t, "**")) && v.Kind == KindMatrix && p.peekAt(1).text == "T" && p.peekAt(1).kind == tWord && !p.env.isVar("T"):
+		p.take(TokOperator)
+		p.take(TokOperator)
+		return matrixValue(v.Mat.transpose())
+	case isOp(t, "^") || isOp(t, "**"):
 		p.take(TokOperator)
 		return p.check(power(v, p.unary()))
+	case isOp(t, ".^"):
+		p.take(TokOperator)
+		return p.check(elementwise(".^", v, p.unary()))
 	}
 	return v
 }
 
-// postfix: primary { ! | % | ² | ³ | zone | scale | unit }
+// postfix: primary { ! | % | ² | ³ | ' | zone | scale | unit }; ' right after a matrix
+// transposes it.
 func (p *parser) postfix() Value {
 	v := p.primary()
 	for {
@@ -314,16 +349,22 @@ func (p *parser) postfix() Value {
 		case isOp(t, "!"):
 			p.take(TokOperator)
 			v = p.check(factorial(v))
-		case isOp(t, "%") && !p.operandAt(1):
+		case isOp(t, "%") && (!p.operandAt(1) || p.spaceSep && !p.spaced() && p.peekAt(1).start > t.end): // [50% 1]
 			p.take(TokOperator)
-			if v.Kind == KindTime {
+			switch v.Kind {
+			case KindTime:
 				v = p.check(Value{}, errTimeOp)
+			case KindMatrix:
+				v = p.check(Value{}, errMatrixOp)
 			}
 			v.Percent = true
 			v.Num /= 100
 		case isOp(t, "²"), isOp(t, "³"):
 			p.take(TokOperator)
 			v = p.check(power(v, number(map[string]float64{"²": 2, "³": 3}[t.text])))
+		case v.Kind == KindMatrix && isWord(t, "'") && !p.spaced():
+			p.take(TokOperator)
+			v = matrixValue(v.Mat.transpose())
 		case v.Kind == KindTime && v.TimeKind == Clock && t.kind == tWord:
 			loc, ok := lookupZone(t)
 			if !ok {
@@ -337,7 +378,7 @@ func (p *parser) postfix() Value {
 				v.Num *= f
 				continue
 			}
-			if _, isFn := functions[t.low]; isFn && isOp(p.peekAt(1), "(") {
+			if p.env.isFn(t) && isOp(p.peekAt(1), "(") {
 				return v
 			}
 			u, ok := p.unitExpr()
@@ -367,12 +408,11 @@ func (p *parser) operandAt(k int) bool {
 	case tNum, tClock, tDate:
 		return true
 	case tOp:
-		return t.text == "("
+		return t.text == "(" || t.text == "["
 	case tWord:
 		_, isConst := constants[t.text]
-		_, isFn := functions[t.low]
 		_, isMoney := currencyExact[t.text]
-		return isConst || isFn || p.env.isVar(t.text) || isMoney && len([]rune(t.text)) == 1
+		return isConst || p.env.isFn(t) || p.env.isVar(t.text) || isMoney && len([]rune(t.text)) == 1
 	}
 	return false
 }
@@ -403,8 +443,7 @@ func (p *parser) unitTail(u Unit) Unit {
 		// after a slash, a variable, a function call or a currency-prefixed amount ($1 / €1)
 		// is an operand
 		next := p.peek()
-		_, isFn := functions[next.low]
-		if next.kind == tWord && (p.env.isVar(next.text) || isFn && isOp(p.peekAt(1), "(") || p.env.currency(next) != nil && p.peekAt(1).kind == tNum) {
+		if next.kind == tWord && (p.env.isVar(next.text) || p.env.isFn(next) && isOp(p.peekAt(1), "(") || p.env.currency(next) != nil && p.peekAt(1).kind == tNum) {
 			p.pos = save
 			return u
 		}
@@ -468,7 +507,7 @@ func (p *parser) inchAt(i int) bool {
 	return false
 }
 
-// primary: number | time | ( expr ) | word
+// primary: number | time | ( expr ) | [ matrix ] | word
 func (p *parser) primary() Value {
 	t := p.peek()
 	now := p.env.now
@@ -489,17 +528,75 @@ func (p *parser) primary() Value {
 		}
 		return timeValue(time.Date(t.ymd[0], time.Month(t.ymd[1]), t.ymd[2], 0, 0, 0, 0, now.Location()), Date)
 	case tOp:
-		if t.text == "(" {
+		switch t.text {
+		case "(":
 			p.take(TokOperator)
+			spaceSep := p.spaceSep
+			p.spaceSep = false
 			v := p.conv()
 			p.expect(")")
+			p.spaceSep = spaceSep
 			return v
+		case "[":
+			return p.matrix()
 		}
 	case tWord:
 		return p.word()
 	}
 	p.fail()
 	return Value{}
+}
+
+// matrix: [ entry { (, | space) entry } { ; entry { (, | space) entry } } ]. Entries are
+// expressions; a matrix entry concatenates: [A, b] side by side, [A; 0 0] stacked.
+func (p *parser) matrix() Value {
+	p.take(TokOperator)
+	if isOp(p.peek(), "]") {
+		p.take(TokOperator)
+		return p.check(Value{}, errEmpty)
+	}
+	spaceSep := p.spaceSep
+	p.spaceSep = true
+	var rows [][]Value
+	var row []Value
+	for {
+		row = append(row, p.conv())
+		switch t := p.peek(); {
+		case isOp(t, ","):
+			p.take(TokOperator)
+		case isOp(t, ";"):
+			p.take(TokOperator)
+			rows, row = append(rows, row), nil
+		case isOp(t, "]"):
+			p.take(TokOperator)
+			p.spaceSep = spaceSep
+			return p.check(concat(append(rows, row)))
+		case !p.spaced():
+			p.fail()
+		}
+	}
+}
+
+// concat joins each row's entries side by side, then stacks the rows.
+func concat(rows [][]Value) (Value, error) {
+	stack := make([]Matrix, len(rows))
+	for i, row := range rows {
+		parts := make([]Matrix, len(row))
+		for j, v := range row {
+			m, err := asMatrix(v)
+			if err != nil {
+				return Value{}, err
+			}
+			parts[j] = m
+		}
+		m, err := hcat(parts)
+		if err != nil {
+			return Value{}, err
+		}
+		stack[i] = m
+	}
+	m, err := vcat(stack)
+	return matrixValue(m), err
 }
 
 // refs are the keywords that evaluate to a value on their own.
@@ -516,8 +613,8 @@ var refs = map[string]func(e *env) (Value, error){
 	"time":      func(e *env) (Value, error) { return timeValue(e.now, Clock), nil },
 }
 
-// word resolves a word in operand position. Order matters: currency prefix, variable,
-// function, constant, reference keyword, "<zone> time", then a bare unit (1 of it).
+// word resolves a word in operand position. Order matters: currency prefix, function call,
+// variable, constant, reference keyword, "<zone> time", then a bare unit (1 of it).
 func (p *parser) word() Value {
 	t := p.peek()
 	e := p.env
@@ -545,8 +642,11 @@ func (p *parser) word() Value {
 				p.take(TokUnit)
 				v.Num *= f
 			}
-			if v.Kind != KindNumber {
+			switch v.Kind {
+			case KindTime:
 				return p.check(Value{}, errTimeOp)
+			case KindMatrix:
+				return p.check(Value{}, errMatrixOp)
 			}
 			if len(v.Unit) > 0 {
 				return p.check(convertTo(v, Unit{{cur, 1}}))
@@ -555,16 +655,28 @@ func (p *parser) word() Value {
 			return v
 		}
 	}
-	if v, ok := e.vars[t.text]; ok {
-		p.take(TokVariable)
-		return v
+	if order := derivatives[t.low]; order > 0 && isOp(p.peekAt(1), "(") {
+		p.take(TokFunction)
+		return p.derivative(order)
 	}
-	if fn, ok := functions[t.low]; ok {
+	if f, ok := e.funcs[t.text]; ok && isOp(p.peekAt(1), "(") {
+		p.take(TokFunction)
+		args := p.args()
+		if p.err != nil {
+			return Value{} // the line already failed; skipping keeps failed recursion linear
+		}
+		return p.check(e.callUser(t.text, f, args))
+	}
+	if fn, ok := builtin(t); ok {
 		_, isUnit := e.lookupUnit(t)
 		if !isUnit || isOp(p.peekAt(1), "(") {
 			p.take(TokFunction)
 			return p.call(t.low, fn)
 		}
+	}
+	if v, ok := e.vars[t.text]; ok {
+		p.take(TokVariable)
+		return v
 	}
 	if c, ok := constants[t.text]; ok {
 		p.take(TokConstant)
@@ -590,17 +702,60 @@ func (p *parser) word() Value {
 func (p *parser) call(name string, fn function) Value {
 	var args []Value
 	if isOp(p.peek(), "(") {
-		p.take(TokOperator)
-		if !isOp(p.peek(), ")") {
-			args = append(args, p.conv())
-			for isOp(p.peek(), ",") {
-				p.take(TokOperator)
-				args = append(args, p.conv())
-			}
-		}
-		p.expect(")")
+		args = p.args()
 	} else {
 		args = []Value{p.unary()}
 	}
 	return p.check(fn.apply(p.env, name, args))
+}
+
+// args parses a call's parenthesized, comma-separated arguments.
+func (p *parser) args() []Value {
+	p.expect("(")
+	spaceSep := p.spaceSep
+	p.spaceSep = false
+	var args []Value
+	if !isOp(p.peek(), ")") {
+		args = append(args, p.conv())
+		for isOp(p.peek(), ",") {
+			p.take(TokOperator)
+			args = append(args, p.conv())
+		}
+	}
+	p.expect(")")
+	p.spaceSep = spaceSep
+	return args
+}
+
+// derivative parses the rest of ddx(expr, [var,] a) or d2dx(…) after the name. expr is not
+// evaluated here: its tokens are re-evaluated with var (x unless named) bound near a.
+func (p *parser) derivative(order int) Value {
+	p.expect("(")
+	end := argEnd(p.toks, p.pos)
+	if end == p.pos || end == len(p.toks) || !isOp(p.toks[end], ",") {
+		p.pos = end
+		p.fail()
+	}
+	body := p.toks[p.pos:end]
+	p.pos = end
+	p.take(TokOperator)
+	name := "x"
+	if t := p.peek(); t.kind == tWord && identRe.MatchString(t.text) && isOp(p.peekAt(1), ",") {
+		p.take(TokVariable)
+		p.take(TokOperator)
+		name = t.text
+	}
+	spaceSep := p.spaceSep
+	p.spaceSep = false
+	at := p.conv()
+	p.expect(")")
+	p.spaceSep = spaceSep
+	if p.err != nil {
+		return Value{}
+	}
+	a, err := plainArg(at)
+	if err != nil {
+		return p.check(Value{}, errors.New("the point of a derivative must be a plain number"))
+	}
+	return p.check(p.env.derivative(body, name, a, order))
 }

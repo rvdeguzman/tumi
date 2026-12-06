@@ -415,6 +415,155 @@ func TestLines(t *testing.T) {
 		// Comma grouping inside parentheses that are not a function call.
 		{"(1,000 + 500) * 2", "3,000"},
 		{"sqrt(1,000,000)", errRow},
+
+		// Matrix literals: , and ; separate; a space separates at the top level of [ ].
+		{"[1, 2, 3; 4, 5, 6]", "[1, 2, 3; 4, 5, 6]"},
+		{"[1 2; 3 4]", "[1, 2; 3, 4]"},
+		{"[1 -2]", "[1, -2]"},
+		{"[3 -4]", "[3, -4]"},
+		{"[1 - 2]", "[-1]"},
+		{"[3-4]", "[-1]"},
+		{"[1 2+3]", "[1, 5]"},
+		{"[-1 -2]", "[-1, -2]"},
+		{"[2 pi]", "[2, 3.14159265]"},
+		{"[2pi 3]", "[6.28318531, 3]"},
+		{"[(1 -2) 3]", "[-1, 3]"},
+		{"[max(1, 2) 3]", "[2, 3]"},
+		{"[cos(60), -sin(30); sin(30), cos(60)]", "[0.5, -0.5; 0.5, 0.5]"},
+		{"[50% 1]", "[0.5, 1]"},
+		{"[[1 2]; [3 4]]", "[1, 2; 3, 4]"},
+		{"[10 % 3]", "[1]"},
+		{"[[1; 2], [3; 4]]", "[1, 3; 2, 4]"},
+		{"[1e-20 1]", "[0, 1]"},
+		{"[1 2; 3]", errRow},
+		{"[[1 2], [3; 4]]", errRow},
+		{"[]", errRow},
+		{"[1 m, 2]", errRow},
+		{"[today 1]", errRow},
+
+		// Inside [ ] a comma always separates; outside, 1,000 groups digits.
+		{"[1,000]", "[1, 0]"},
+		{"1,000 + 5", "1,005"},
+		{"[(1,000) 2]", "[1,000, 2]"},
+
+		// Matrix operators.
+		{"[1 2] + [3 4]", "[4, 6]"},
+		{"[1 2] - 1", "[0, 1]"},
+		{"10 - [1 2]", "[9, 8]"},
+		{"-[1 2]", "[-1, -2]"},
+		{"2 * [1 2]", "[2, 4]"},
+		{"[1 2 3] * 50%", "[0.5, 1, 1.5]"},
+		{"[1, 2; 3, 4] * [1; 1]", "[3; 7]"},
+		{"[1 2] * [3; 4]", "[11]"},
+		{"[1,2]*[3,4]", errRow},
+		{"[1 2] + [1 2 3]", errRow},
+		{"[2 4] / 2", "[1, 2]"},
+		{"[1 2] / 0", errRow},
+		{"[1, 2; 3, 4] / [1, 2; 3, 4]", "[1, 0; 0, 1]"},
+		{"1 / [2, 0; 0, 4]", "[0.5, 0; 0, 0.25]"},
+		{"[2, 1; 1, 3] \\ [3; 5]", "[0.8; 1.4]"},
+		{"[1, 2; 3, 4] .* [1, 2; 3, 4]", "[1, 4; 9, 16]"},
+		{"[1 2] ./ [2 4]", "[0.5, 0.5]"},
+		{"[1 2] ./ [1 0]", errRow},
+		{"[1 2] .^ 2", "[1, 4]"},
+		{"2 .^ [1 2]", "[2, 4]"},
+		{"6 .* 7", "42"},
+		{"[1, 2; 3, 4]^2", "[7, 10; 15, 22]"},
+		{"[1, 2; 3, 4]^-1", "[-2, 1; 1.5, -0.5]"},
+		{"[1, 2; 3, 4]^0", "[1, 0; 0, 1]"},
+		{"[1, 2; 3, 4]²", "[7, 10; 15, 22]"},
+		{"[1, 2; 3, 4]^0.5", errRow},
+		{"[1 2]^2", errRow},
+		{"2^[1 2]", errRow},
+		{"[1 2 3]'", "[1; 2; 3]"},
+		{"[1, 2; 3, 4]'", "[1, 3; 2, 4]"},
+		{"[1, 2; 3, 4]^T", "[1, 3; 2, 4]"},
+		{"5'", "5 ft"},
+		{"[1 2] in hex", errRow},
+		{"[1 2] in km", errRow},
+		{"[1 2] as %", errRow},
+		{"[1 2] mod 2", errRow},
+		{"5 % [1 2]", errRow},
+		{"20% of [1 2]", errRow},
+		{"[1 2]!", errRow},
+
+		// Matrix functions.
+		{"det([1,2;3,4])", "-2"},
+		{"det([1,2;2,4])", "0"},
+		{"det([1,2,3;4,5,6;7,8,9])", "0"},
+		{"det([2,0,0;0,3,0;0,0,4])", "24"},
+		{"det([1 2 3])", errRow},
+		{"inv([2,0;0,4])", "[0.5, 0; 0, 0.25]"},
+		{"inv([1,2;2,4])", errRow},
+		{"inv([1,2,3;4,5,6;7,8,10])", "[-0.66666667, -1.33333333, 1; -0.66666667, 3.66666667, -2; 1, -2, 1]"},
+		{"rref([1,2,3;4,5,6])", "[1, 0, -1; 0, 1, 2]"},
+		{"rref([1,2;2,4])", "[1, 2; 0, 0]"},
+		{"rank([1,2;2,4])", "1"},
+		{"rank([1,2;3,4])", "2"},
+		{"rank(zeros(2))", "0"},
+		{"trace([1,2;3,4])", "5"},
+		{"tr([1,2;3,4])", "5"},
+		{"trace([1 2])", errRow},
+		{"transpose([1 2])", "[1; 2]"},
+		{"solve([2,1;1,3],[3;5])", "[0.8; 1.4]"},
+		{"solve([1,2;2,4],[3;5])", errRow},
+		{"solve([2,1;1,3],[3;5;7])", errRow},
+		{"eye(2)", "[1, 0; 0, 1]"},
+		{"identity(3)", "[1, 0, 0; 0, 1, 0; 0, 0, 1]"},
+		{"zeros(2, 3)", "[0, 0, 0; 0, 0, 0]"},
+		{"ones(2)", "[1, 1; 1, 1]"},
+		{"ones(1, 3)", "[1, 1, 1]"},
+		{"zeros(0)", errRow},
+		{"zeros(1.5)", errRow},
+		{"ones(1000, 1000)", errRow},
+		{"diag([1 2 3])", "[1, 0, 0; 0, 2, 0; 0, 0, 3]"},
+		{"diag([1,2;3,4])", "[1; 4]"},
+		{"dot([1 2 3], [4 5 6])", "32"},
+		{"dot([1 2], [1 2 3])", errRow},
+		{"cross([1,0,0],[0,1,0])", "[0, 0, 1]"},
+		{"cross([1 2], [3 4])", errRow},
+		{"norm([3 4])", "5"},
+		{"norm([1, 2; 3, 4])", "5.47722558"},
+		{"eig([2,1;1,2])", "[3; 1]"},
+		{"eig([4,1;2,3])", "[5; 2]"},
+		{"eig([2,0,0;1,3,0;4,5,6])", "[6; 3; 2]"},
+		{"eig([1,2,3;4,5,6;7,8,10])", "[16.70749332; 0.19824686; -0.90574018]"},
+		{"eig([2,1;-1,0])", "[1; 1]"},
+		{"eig([0,-1;1,0])", errRow},
+		{"eig([1 2 3])", errRow},
+		{"size([1 2 3])", "[1, 3]"},
+		{"rows([1; 2])", "2"},
+		{"cols([1 2])", "2"},
+		{"det(5)", "5"},
+		{"det(5 m)", errRow},
+		{"2det([1,2;3,4])", "-4"},
+
+		// Matrix function names are prose unless a call's ( follows.
+		{"I have 3 ones", "3"},
+		{"eye", ""},
+		{"3 eye", "3"},
+		{"rank 5", "5"},
+
+		// Derivatives at a point; trig inside reads radians.
+		{"ddx(x^3, 2)", "12"},
+		{"d2dx(x^3, 2)", "12"},
+		{"ddx(sin(x), 0)", "1"},
+		{"ddx(cos(x), 0)", "0"},
+		{"d2dx(cos(x), 0)", "-1"},
+		{"ddx(e^x, 0)", "1"},
+		{"ddx(ln(x), 1)", "1"},
+		{"ddx(sqrt(x), 4)", "0.25"},
+		{"ddx(t^2, t, 3)", "6"},
+		{"d2dx(t^3, t, 1)", "6"},
+		{"ddx(asin(x), 0)", "1"},
+		{"ddx(5 m * x, 1)", "5 m"},
+		{"ddx(x^2, 3) + 1", "7"},
+		{"ddx(ddx(x^3, x, x), 2)", "12"},
+		{"the slope is ddx(x^2, 3)", "6"},
+		{"ddx(x^2, 1 m)", errRow},
+		{"ddx(x^2, today)", errRow},
+		{"ddx([x 1], 1)", errRow},
+		{"ddx(y^2, 1)", errRow},
 	}
 	for _, r := range rows {
 		got := evalLines(r.in)[0]
@@ -447,6 +596,24 @@ func TestDocuments(t *testing.T) {
 		{"sum twice", []string{"1", "2", "sum", "sum"}, []string{"1", "2", "3", "3"}},
 		{"angle mode", []string{"sin(90)", "rad", "sin(pi/2)", "asin(1)", "cos(90°)", "degrees", "asin(1)"},
 			[]string{"1", "", "1", "1.57079633 rad", "0", "", "90°"}},
+		{"user functions", []string{"f(x) = x^2 + 3x", "f(2)", "ddx(f(x), 2)", "d2dx(f(x), 2)"}, []string{"", "10", "7", "2"}},
+		{"two parameters", []string{"g(a, b) = a*b + 1", "g(2, 3)", "g(1,000)"}, []string{"", "7", "1"}},
+		{"parameters shadow variables", []string{"x = 10", "f(x) = x + 1", "f(2)", "x"}, []string{"10", "", "3", "10"}},
+		{"the bound variable shadows x", []string{"x = 10", "ddx(x^2, 3)", "x"}, []string{"10", "6", "10"}},
+		{"redefinition applies below", []string{"f(x) = x", "f(2)", "f(x) = 2x", "f(2)"}, []string{"", "2", "", "4"}},
+		{"functions call functions", []string{"sq(x) = x^2", "h(x) = sq(x) + 1", "h(3)"}, []string{"", "", "10"}},
+		{"functions of matrices", []string{"rot(t) = [cos(t), -sin(t); sin(t), cos(t)]", "rot(90) * [1; 0]", "tr2(A) = trace(A)", "tr2([1,2;3,4])"},
+			[]string{"", "[0; 1]", "", "5"}},
+		{"a call after a number", []string{"f(x) = x^2", "2 f(3)", "5 f"}, []string{"", "18", "5 °F"}},
+		{"calculus reads radians in any mode", []string{"ddx(sin(x), 0)", "sin(30)", "rad", "ddx(sin(x), 0)"}, []string{"1", "0.5", "", "1"}},
+		{"user functions called from calculus read radians", []string{"s(x) = sin(x)", "s(90)", "ddx(s(x), 0)"}, []string{"", "1", "1"}},
+		{"matrix variables", []string{"A = [1,2;3,4]", "A'", "A^T", "A * [1; 1]", "det(A)", "A^2", "[A, [5;6]]", "[A; 0 0]"},
+			[]string{"[1, 2; 3, 4]", "[1, 3; 2, 4]", "[1, 3; 2, 4]", "[3; 7]", "-2", "[7, 10; 15, 22]", "[1, 2, 5; 3, 4, 6]", "[1, 2; 3, 4; 0, 0]"}},
+		{"T as a variable is a power", []string{"T = 2", "[1,2;3,4]^T"}, []string{"2", "[7, 10; 15, 22]"}},
+		{"matrix prev, sum and avg", []string{"[1 2]", "prev * 2", "sum", "avg"}, []string{"[1, 2]", "[2, 4]", "[3, 6]", "[1.5, 3]"}},
+		{"sum of a matrix and a number", []string{"[1 2]", "5", "sum"}, []string{"[1, 2]", "5", ""}},
+		{"sum of different shapes", []string{"[1 2]", "[1 2 3]", "sum"}, []string{"[1, 2]", "[1, 2, 3]", ""}},
+		{"call-only names stay variables", []string{"rows = 3", "rows * 2", "rows([1;2;3])"}, []string{"3", "6", "3"}},
 	}
 	for _, d := range docs {
 		res := NewEngine(testRate).EvalDocument(d.lines, testNow)
@@ -474,12 +641,71 @@ func TestErrors(t *testing.T) {
 		{"1 << 63", "result out of range"},
 		{"fromunix(1e30)", "date out of range"},
 		{"2^24 in color", "a color is a whole number from #000000 to #FFFFFF"},
+		{"inv([1,2;2,4])", "matrix is singular"},
+		{"solve([1,2;2,4], [1; 2])", "matrix is singular"},
+		{"[1,2,3;4,5,6] * [1,2,3;4,5,6]", "can't multiply 2×3 by 2×3"},
+		{"[1 2; 3]", "dimensions don't match"},
+		{"[1 2] + [1 2 3]", "dimensions don't match"},
+		{"[]", "empty matrix"},
+		{"[1 m, 2]", "matrix entries must be plain numbers"},
+		{"[1 2] * 5 m", "matrix entries must be plain numbers"},
+		{"eig([0,-1;1,0])", "complex eigenvalues"},
+		{"det([1 2 3])", "matrix must be square"},
+		{"[1 2] in hex", "can't do that with a matrix"},
+		{"det(x) = x", "det is reserved"},
+		{"sum(x) = x", "sum is reserved"},
+		{"ddx(x) = x", "ddx is reserved"},
 	}
 	for _, r := range rows {
 		got := evalLines(r.in)[0]
 		if got.Err == nil || got.Err.Error() != r.msg || got.Text != "" {
 			t.Errorf("%q: got Text %q Err %v, want error %q", r.in, got.Text, got.Err, r.msg)
 		}
+	}
+}
+
+func TestFunctionErrors(t *testing.T) {
+	docs := []struct {
+		lines []string
+		msg   string // the last line's error
+	}{
+		{[]string{"f(x) = f(x)", "f(1)"}, "too much recursion"},
+		{[]string{"h(x) = h(x) + h(x)", "h(1)"}, "too much recursion"},
+		{[]string{"g(a, b) = a*b", "g(2)"}, "wrong number of arguments to g"},
+		{[]string{"A = [1, 2]", "[A, 1; 2]"}, "dimensions don't match"},
+	}
+	for _, d := range docs {
+		res := evalLines(d.lines...)
+		got := res[len(res)-1]
+		if got.Err == nil || got.Err.Error() != d.msg {
+			t.Errorf("%q: got Text %q Err %v, want error %q", d.lines, got.Text, got.Err, d.msg)
+		}
+	}
+}
+
+// A matrix of 2+ rows draws as an aligned grid; a row vector or number has no Rows.
+func TestMatrixRows(t *testing.T) {
+	rows := []struct {
+		in   string
+		want []string
+	}{
+		{"[1 2; 3 -4]", []string{"⎡1   2⎤", "⎣3  -4⎦"}},
+		{"inv([2,0;0,4])", []string{"⎡0.5     0⎤", "⎣  0  0.25⎦"}},
+		{"[1.5, -2, 3; -4, 5.25, -6; 7, 8, -9.125]", []string{"⎡1.5    -2       3⎤", "⎢ -4  5.25      -6⎥", "⎣  7     8  -9.125⎦"}},
+		{"[1000 1; 2 3]", []string{"⎡1,000  1⎤", "⎣    2  3⎦"}},
+		{"eig([2,1;1,2])", []string{"⎡3⎤", "⎣1⎦"}},
+		{"[1 2 3]", nil},
+		{"[5]", nil},
+		{"5", nil},
+	}
+	for _, r := range rows {
+		got := evalLines(r.in)[0]
+		if got.Err != nil || !reflect.DeepEqual(got.Rows, r.want) {
+			t.Errorf("%q: got Rows %q Err %v, want %q", r.in, got.Rows, got.Err, r.want)
+		}
+	}
+	if got := evalLines("[1.5, -2, 3; -4, 5.25, -6; 7, 8, -9.125]")[0].Text; got != "[1.5, -2, 3; -4, 5.25, -6; 7, 8, -9.125]" {
+		t.Errorf("one-line Text: got %q", got)
 	}
 }
 
@@ -532,6 +758,39 @@ func TestSpans(t *testing.T) {
 
 	if got := evalLines("# Header")[0].Spans; !reflect.DeepEqual(got, []Span{{0, 8, TokHeader}}) {
 		t.Errorf("header spans: got %v", got)
+	}
+
+	got = evalLines("[1, 2; 3 4]'")[0].Spans
+	want = []Span{
+		{0, 1, TokOperator}, {1, 2, TokNumber}, {2, 3, TokOperator}, {4, 5, TokNumber}, {5, 6, TokOperator},
+		{7, 8, TokNumber}, {9, 10, TokNumber}, {10, 11, TokOperator}, {11, 12, TokOperator},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("matrix spans:\n got %v\nwant %v", got, want)
+	}
+
+	got = evalLines("f(x) = x^2 + 3x")[0].Spans
+	want = []Span{
+		{0, 1, TokFunction}, {1, 2, TokOperator}, {2, 3, TokVariable}, {3, 4, TokOperator}, {5, 6, TokOperator},
+		{7, 8, TokVariable}, {8, 9, TokOperator}, {9, 10, TokNumber}, {11, 12, TokOperator}, {13, 14, TokNumber}, {14, 15, TokVariable},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("definition spans:\n got %v\nwant %v", got, want)
+	}
+
+	got = evalLines("ddx(x^2, 3)")[0].Spans
+	want = []Span{
+		{0, 3, TokFunction}, {3, 4, TokOperator}, {4, 5, TokVariable}, {5, 6, TokOperator}, {6, 7, TokNumber},
+		{7, 8, TokOperator}, {9, 10, TokNumber}, {10, 11, TokOperator},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("derivative spans:\n got %v\nwant %v", got, want)
+	}
+
+	got = evalLines("I have 3 ones")[0].Spans
+	want = []Span{{0, 1, TokText}, {2, 6, TokText}, {7, 8, TokNumber}, {9, 13, TokText}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("prose function name spans:\n got %v\nwant %v", got, want)
 	}
 }
 

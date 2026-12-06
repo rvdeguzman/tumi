@@ -10,8 +10,11 @@ import (
 
 // formatValue renders a result; local is the user's zone, whose abbreviation is omitted.
 func formatValue(v Value, local *time.Location) string {
-	if v.Kind == KindTime {
+	switch v.Kind {
+	case KindTime:
 		return formatTime(v, local)
+	case KindMatrix:
+		return formatMatrix(v.Mat)
 	}
 	if v.Percent {
 		return formatNum(v.Num*100) + "%"
