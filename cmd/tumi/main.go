@@ -10,6 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/x/term"
+
 	"tumi/internal/calc"
 	"tumi/internal/rates"
 	"tumi/internal/tui"
@@ -83,10 +85,9 @@ func fail(err error) int {
 	return 1
 }
 
-func stdinIsTerminal() bool {
-	fi, err := os.Stdin.Stat()
-	return err == nil && fi.Mode()&os.ModeCharDevice != 0
-}
+// stdinIsTerminal reports whether stdin is a terminal; /dev/null and other character devices
+// are not, so `tumi < /dev/null` reads an empty document.
+func stdinIsTerminal() bool { return term.IsTerminal(os.Stdin.Fd()) }
 
 // isDocument reports whether arg names a file to open rather than an expression.
 func isDocument(arg string) bool {
