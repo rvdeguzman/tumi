@@ -212,7 +212,7 @@ func TestEditorFollowWideRunes(t *testing.T) {
 }
 
 const (
-	thumbs = "👍🏽"       // 2 runes, 2 columns
+	thumbs = "👍🏽"    // 2 runes, 2 columns
 	family = "👨‍👩‍👧" // 5 runes, 2 columns
 )
 
