@@ -38,6 +38,18 @@ var currencySymbols = map[string]string{
 	"USD": "$", "EUR": "€", "GBP": "£", "JPY": "¥", "INR": "₹", "KRW": "₩",
 }
 
+// isoCodes are the active ISO 4217 codes. They are currencies even with no rate, so 100 SEK
+// in USD reports "no rate for SEK" rather than reading as prose.
+var isoCodes = strings.Fields(`
+	AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN
+	BWP BYN BZD CAD CDF CHF CLP CNY COP CRC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD
+	FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY
+	KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD MDL MGA MKD MMK MNT MOP
+	MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR
+	RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SOS SRD SSP STN SVC SYP SZL THB TJS TMT
+	TND TOP TRY TTD TWD TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XOF XPF YER ZAR ZMW
+	ZWL`)
+
 // currencyRunes are the single-rune currency symbols the lexer splits off as words.
 const currencyRunes = "$€£¥₹₽₩₺₿"
 
@@ -56,6 +68,9 @@ func buildCurrencies() (exact, lower map[string]string) {
 		}
 	}
 	for c := range cryptoCodes {
+		exact[c] = c
+	}
+	for _, c := range isoCodes {
 		exact[c] = c
 	}
 	return exact, lower

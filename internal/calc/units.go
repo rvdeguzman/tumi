@@ -37,10 +37,11 @@ const (
 type unitDef struct {
 	sym    string // display symbol, also matched exactly
 	dim    Dim
-	factor float64  // base units per unit
-	offset float64  // zero shift (°C, °F)
-	syms   []string // more case-sensitive spellings
-	names  []string // case-insensitive spellings
+	factor float64     // base units per unit
+	offset float64     // zero shift (°C, °F)
+	syms   []string    // more case-sensitive spellings
+	names  []string    // case-insensitive spellings
+	expand []aliasTerm // definition of a compound unit, used to reduce mph·h to mi
 }
 
 func n(s ...string) []string { return s }
@@ -66,8 +67,8 @@ var unitDefs = []unitDef{
 	{sym: "rem", dim: dLength, factor: 16 * inch / 96},
 
 	// Area (m²)
-	{sym: "acre", dim: dArea, factor: 4046.8564224, names: n("acre", "acres")},
-	{sym: "ha", dim: dArea, factor: 1e4, names: n("hectare", "hectares")},
+	{sym: "acre", dim: dArea, factor: 4046.8564224, names: n("acre", "acres"), expand: []aliasTerm{{"ft", 2}}},
+	{sym: "ha", dim: dArea, factor: 1e4, names: n("hectare", "hectares"), expand: []aliasTerm{{"m", 2}}},
 
 	// Volume (m³)
 	{sym: "L", dim: dVolume, factor: 1e-3, syms: n("l"), names: n("liter", "liters", "litre", "litres")},
@@ -136,8 +137,8 @@ var unitDefs = []unitDef{
 	{sym: "grad", dim: dAngle, factor: math.Pi / 200, names: n("gradian", "gradians")},
 
 	// Speed (m/s)
-	{sym: "mph", dim: dSpeed, factor: mile / 3600},
-	{sym: "kn", dim: dSpeed, factor: 1852.0 / 3600, syms: n("kt"), names: n("knot", "knots")},
+	{sym: "mph", dim: dSpeed, factor: mile / 3600, expand: []aliasTerm{{"mi", 1}, {"h", -1}}},
+	{sym: "kn", dim: dSpeed, factor: 1852.0 / 3600, syms: n("kt"), names: n("knot", "knots"), expand: []aliasTerm{{"nmi", 1}, {"h", -1}}},
 
 	// Energy (joule)
 	{sym: "J", dim: dEnergy, factor: 1, names: n("joule", "joules")},
@@ -145,8 +146,8 @@ var unitDefs = []unitDef{
 	{sym: "MJ", dim: dEnergy, factor: 1e6, names: n("megajoule", "megajoules")},
 	{sym: "cal", dim: dEnergy, factor: 4.184, names: n("calorie", "calories")},
 	{sym: "kcal", dim: dEnergy, factor: 4184, names: n("kilocalorie", "kilocalories")},
-	{sym: "Wh", dim: dEnergy, factor: 3600, names: n("watt hour", "watt hours")},
-	{sym: "kWh", dim: dEnergy, factor: 3.6e6, names: n("kilowatt hour", "kilowatt hours")},
+	{sym: "Wh", dim: dEnergy, factor: 3600, names: n("watt hour", "watt hours"), expand: []aliasTerm{{"W", 1}, {"h", 1}}},
+	{sym: "kWh", dim: dEnergy, factor: 3.6e6, names: n("kilowatt hour", "kilowatt hours"), expand: []aliasTerm{{"kW", 1}, {"h", 1}}},
 	{sym: "eV", dim: dEnergy, factor: 1.602176634e-19, names: n("electronvolt", "electronvolts")},
 
 	// Power (watt)
@@ -207,35 +208,51 @@ var unitAliases = []unitAlias{
 type unitIndex struct {
 	exact map[string]Unit      // case-sensitive symbols
 	lower map[string]Unit      // lowercased names
+	fold  map[string]Unit      // lowercased symbols; nil when ambiguous (gb is GB or Gb)
 	sym   map[string]*BaseUnit // display symbol → unit
 }
 
 var units = buildUnits()
 
 func buildUnits() unitIndex {
-	ix := unitIndex{exact: map[string]Unit{}, lower: map[string]Unit{}, sym: map[string]*BaseUnit{}}
+	ix := unitIndex{exact: map[string]Unit{}, lower: map[string]Unit{}, fold: map[string]Unit{}, sym: map[string]*BaseUnit{}}
 	for _, d := range unitDefs {
 		b := &BaseUnit{Sym: d.sym, Dim: d.dim, Factor: d.factor, Offset: d.offset}
 		u := Unit{{b, 1}}
 		ix.sym[d.sym] = b
-		ix.exact[d.sym] = u
-		for _, s := range d.syms {
+		for _, s := range append([]string{d.sym}, d.syms...) {
 			ix.exact[s] = u
+			k := strings.ToLower(s)
+			if prev, seen := ix.fold[k]; seen && (prev == nil || prev[0].U != b) {
+				ix.fold[k] = nil
+			} else {
+				ix.fold[k] = u
+			}
 		}
 		for _, s := range d.names {
 			ix.lower[s] = u
 		}
 	}
-	for _, a := range unitAliases {
-		var u Unit
-		for _, t := range a.terms {
-			u = append(u, Term{ix.sym[t.sym], t.pow})
+	for _, d := range unitDefs {
+		if d.expand != nil {
+			ix.sym[d.sym].Expand = ix.terms(d.expand)
 		}
+	}
+	for _, a := range unitAliases {
+		u := ix.terms(a.terms)
 		for _, s := range a.names {
 			ix.lower[s] = u
 		}
 	}
 	return ix
+}
+
+func (ix unitIndex) terms(ts []aliasTerm) Unit {
+	var u Unit
+	for _, t := range ts {
+		u = append(u, Term{ix.sym[t.sym], t.pow})
+	}
+	return u
 }
 
 // unitPhrases lists the multi-word unit names for the lexer to merge.

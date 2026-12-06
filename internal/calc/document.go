@@ -2,6 +2,7 @@ package calc
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"regexp"
 	"slices"
@@ -19,6 +20,8 @@ type env struct {
 	prev    Value
 	hasPrev bool
 	block   []Value // values since the last blank line or header
+
+	aggregate bool // the parse reads sum or avg, so its result stays out of the block
 }
 
 func evalDocument(r Rates, lines []string, now time.Time) []LineResult {
@@ -67,10 +70,14 @@ func (e *env) line(s string) LineResult {
 		return res
 	}
 	if err == nil && v.Kind == KindNumber {
-		if math.IsNaN(v.Num) {
+		shown := v.Num // what formatValue prints: a percent shows its fraction times 100
+		if v.Percent {
+			shown *= 100
+		}
+		if math.IsNaN(shown) {
 			err = errors.New("not a number")
-		} else if math.IsInf(v.Num, 0) {
-			err = errors.New("number too large")
+		} else if math.IsInf(shown, 0) {
+			err = errTooLarge
 		}
 	}
 	if err != nil {
@@ -79,7 +86,9 @@ func (e *env) line(s string) LineResult {
 	}
 	res.Text = formatValue(v, e.now.Location())
 	e.prev, e.hasPrev = v, true
-	e.block = append(e.block, v)
+	if !e.aggregate {
+		e.block = append(e.block, v)
+	}
 	return res
 }
 
@@ -109,27 +118,31 @@ func labelEnd(rs []rune, from int) (int, bool) {
 
 var identRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
-// statement evaluates "name = expr" or a bare expression.
+// statement evaluates "name = expr" or a bare expression. Assigning a reserved word (a
+// keyword or function name such as total or sqrt) is an error rather than prose.
 func (e *env) statement(toks []*token) (Value, bool, error) {
-	if len(toks) >= 2 && isOp(toks[1], "=") && e.assignable(toks[0]) {
-		toks[0].hl, toks[1].hl = TokVariable, TokOperator
+	if len(toks) >= 2 && isOp(toks[1], "=") && toks[0].kind == tWord && identRe.MatchString(toks[0].text) {
+		name := toks[0]
+		_, isKeyword := keywords[name.low]
+		_, isFn := functions[name.low]
+		if isKeyword || isFn {
+			for _, t := range toks {
+				t.hl = e.guess(t)
+			}
+			return Value{}, true, fmt.Errorf("%s is reserved", name.text)
+		}
+		name.hl, toks[1].hl = TokVariable, TokOperator
 		v, ok, err := e.fuzzy(toks[2:])
 		if ok && err == nil {
-			e.vars[toks[0].text] = v
+			e.vars[name.text] = v
 		}
 		return v, ok, err
 	}
 	return e.fuzzy(toks)
 }
 
-func (e *env) assignable(t *token) bool {
-	_, isKeyword := keywords[t.low]
-	_, isFn := functions[t.low]
-	return t.kind == tWord && identRe.MatchString(t.text) && !isKeyword && !isFn
-}
-
-// fuzzy parses toks strictly; failing that it drops unknown words, then drops the word
-// nearest before each parse failure until the rest parses or nothing droppable is left.
+// fuzzy parses toks strictly; failing that it drops unknown words, then drops prose (see
+// prose) nearest each parse failure until the rest parses or nothing droppable is left.
 func (e *env) fuzzy(toks []*token) (Value, bool, error) {
 	cur := toks
 	v, ok, at, err := e.try(cur)
@@ -139,14 +152,11 @@ func (e *env) fuzzy(toks []*token) (Value, bool, error) {
 			if v, ok, at, err = e.try(cur); ok {
 				break
 			}
-			i := min(at, len(cur)-1)
-			for i >= 0 && cur[i].kind != tWord {
-				i--
-			}
-			if i < 0 {
+			i, j, found := e.prose(cur, at)
+			if !found {
 				break
 			}
-			cur = slices.Delete(slices.Clone(cur), i, i+1)
+			cur = slices.Delete(slices.Clone(cur), i, j)
 		}
 	}
 	// A line that is only a unit word ("km", "$", "in") names a unit but computes nothing.
@@ -167,7 +177,29 @@ func (e *env) fuzzy(toks []*token) (Value, bool, error) {
 	return v, true, err
 }
 
+// prose picks the tokens [i, j) of cur that the second fuzzy pass drops after a parse failed
+// at index at: the filler or word operator nearest before the failure, else a conversion word
+// with nothing after it (5 km to [the store]), else a run of bare unit words in front of the
+// failing operand (I won $5). Numbers, units, currencies, zones and a conversion word with a
+// target are never dropped, so a line that fails as written yields no result rather than a
+// different calculation.
+func (e *env) prose(cur []*token, at int) (int, int, bool) {
+	for i := min(at, len(cur)-1); i >= 0; i-- {
+		if t := cur[i]; t.kind == tWord && (fillers[t.low] || keywords[t.low] == TokOperator) {
+			return i, i + 1, true
+		}
+	}
+	if last := cur[len(cur)-1]; last.kind == tWord && convWords[last.low] {
+		return len(cur) - 1, len(cur), true
+	}
+	if at > 0 && at < len(cur) && !slices.ContainsFunc(cur[:at], func(t *token) bool { return e.guess(t) != TokUnit }) {
+		return 0, at, true
+	}
+	return 0, 0, false
+}
+
 func (e *env) try(toks []*token) (Value, bool, int, error) {
+	e.aggregate = false
 	for _, t := range toks {
 		t.hl = e.guess(t)
 	}
@@ -200,6 +232,9 @@ func (e *env) guess(t *token) TokenKind {
 	if _, ok := e.lookupUnit(t); ok {
 		return TokUnit
 	}
+	if u, ok := units.fold[t.low]; ok && u == nil {
+		return TokUnit // an ambiguous symbol (gb: GB or Gb) is a unit word, just not a usable one
+	}
 	if _, ok := lookupZone(t); ok {
 		return TokUnit
 	}
@@ -214,16 +249,23 @@ func (e *env) isVar(name string) bool {
 	return ok
 }
 
-// lookupUnit resolves a unit or currency word.
+// lookupUnit resolves a unit or currency word. Symbols match by case first (m metre, M
+// million); a symbol written in another case (KM, Kg) matches when only one unit folds to it.
 func (e *env) lookupUnit(t *token) (Unit, bool) {
 	if u, ok := units.exact[t.text]; ok {
+		return u, true
+	}
+	if u, ok := units.lower[t.low]; ok {
 		return u, true
 	}
 	if b := e.currency(t); b != nil {
 		return Unit{{b, 1}}, true
 	}
-	u, ok := units.lower[t.low]
-	return u, ok
+	if _, isScale := scaleExact[t.text]; isScale {
+		return nil, false
+	}
+	u := units.fold[t.low]
+	return u, u != nil
 }
 
 // currency resolves a currency word: symbol, ISO code, or alias like "euros".
@@ -273,11 +315,13 @@ func (e *env) previous() (Value, error) {
 
 // sum adds the numbers of the current block in the first one's unit.
 func (e *env) sum() (Value, error) {
+	e.aggregate = true
 	v, _, err := e.blockTotal()
 	return v, err
 }
 
 func (e *env) avg() (Value, error) {
+	e.aggregate = true
 	v, n, err := e.blockTotal()
 	if err != nil || n == 0 {
 		return v, err

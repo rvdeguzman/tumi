@@ -148,7 +148,7 @@ func rootFn(_ *env, a []Value) (Value, error) {
 	if err != nil {
 		return Value{}, err
 	}
-	if k == math.Trunc(k) && k >= 1 {
+	if k == math.Trunc(k) && k >= 1 && k <= maxUnitPow {
 		return nthRoot(a[1], int(k))
 	}
 	x, err := plainArg(a[1])
@@ -202,7 +202,7 @@ func extreme(sign float64) func(*env, []Value) (Value, error) {
 			if v.Kind != KindNumber {
 				return Value{}, errPlain
 			}
-			_, x, err := align(best, v)
+			_, x, err := align(best, v, false)
 			if err != nil {
 				return Value{}, err
 			}
@@ -256,5 +256,5 @@ func fromUnixFn(e *env, a []Value) (Value, error) {
 	if err != nil {
 		return Value{}, err
 	}
-	return fromUnix(x, e.now.Location()), nil
+	return fromUnix(x, e.now.Location())
 }

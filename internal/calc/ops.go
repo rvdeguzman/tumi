@@ -7,13 +7,19 @@ import (
 )
 
 var (
-	errDivZero = errors.New("division by zero")
-	errTimeOp  = errors.New("can't do that with a time")
-	errInt     = errors.New("bitwise operations need whole numbers")
+	errDivZero  = errors.New("division by zero")
+	errTimeOp   = errors.New("can't do that with a time")
+	errInt      = errors.New("bitwise operations need whole numbers")
+	errTooLarge = errors.New("number too large")
+	errRange    = errors.New("result out of range")
 )
 
+// maxUnitPow bounds the power a unit can be raised to (m^100).
+const maxUnitPow = 100
+
 // add computes a + sign·b. The result keeps a's unit: a unitless side adopts the other's,
-// and b converts into a's unit. A percent b scales a: X + 20% = X·1.2.
+// and b converts into a's unit as a difference (20 °C + 5 K is 25 °C). A percent b scales a:
+// X + 20% = X·1.2.
 func add(a, b Value, sign float64) (Value, error) {
 	if a.Kind == KindTime || b.Kind == KindTime {
 		return addTime(a, b, sign)
@@ -26,7 +32,7 @@ func add(a, b Value, sign float64) (Value, error) {
 		a.Num += sign * b.Num / 100 // percentage points
 		return a, nil
 	}
-	a, bn, err := align(a, b)
+	a, bn, err := align(a, b, true)
 	if err != nil {
 		return Value{}, err
 	}
@@ -39,14 +45,18 @@ func add(a, b Value, sign float64) (Value, error) {
 }
 
 // align gives a and b a common unit (a's, or b's when a has none) and returns b's
-// magnitude in it.
-func align(a, b Value) (Value, float64, error) {
+// magnitude in it; delta converts b as a difference, without a temperature's zero shift.
+func align(a, b Value, delta bool) (Value, float64, error) {
 	switch {
 	case len(b.Unit) == 0:
 		return a, b.Num, nil
 	case len(a.Unit) == 0:
 		a.Unit = b.Unit
 		return a, b.Num, nil
+	}
+	if delta {
+		x, err := convertDelta(b.Num, b.Unit, a.Unit)
+		return a, x, err
 	}
 	x, err := convertNum(b.Num, b.Unit, a.Unit)
 	return a, x, err
@@ -97,7 +107,7 @@ func mod(a, b Value) (Value, error) {
 	if a.Kind == KindTime || b.Kind == KindTime {
 		return Value{}, errTimeOp
 	}
-	a, bn, err := align(a, b)
+	a, bn, err := align(a, b, false)
 	if err != nil {
 		return Value{}, err
 	}
@@ -118,6 +128,9 @@ func power(a, b Value) (Value, error) {
 	if len(a.Unit) > 0 {
 		if b.Num != math.Trunc(b.Num) {
 			return Value{}, errors.New("a unit can only be raised to a whole power")
+		}
+		if math.Abs(b.Num) > maxUnitPow {
+			return Value{}, errRange
 		}
 		a.Unit = a.Unit.pow(int(b.Num))
 	}
@@ -172,7 +185,11 @@ func bitwise(op string, a, b Value) (Value, error) {
 	if (op == "<<" || op == ">>") && (y < 0 || y > 63) {
 		return Value{}, errors.New("shift must be between 0 and 63")
 	}
-	return Value{Num: float64(bitOps[op](x, y)), Format: a.Format}, nil
+	r := bitOps[op](x, y)
+	if op == "<<" && r>>y != x {
+		return Value{}, errRange
+	}
+	return Value{Num: float64(r), Format: a.Format}, nil
 }
 
 func bitNot(a Value) (Value, error) {
@@ -205,7 +222,7 @@ func withFormat(v Value, f NumFormat) (Value, error) {
 		return Value{}, errTimeOp
 	}
 	if f == FmtHex || f == FmtBin || f == FmtOct {
-		if r := math.Round(v.Num); math.Abs(v.Num-r) > 1e-9*math.Max(1, math.Abs(r)) || math.Abs(r) >= 1<<63 {
+		if _, ok := wholeInt(v.Num); !ok {
 			return Value{}, errors.New("only whole numbers have hex, binary or octal forms")
 		}
 	}
@@ -235,7 +252,7 @@ func asPercent(word string, x, y Value) (Value, error) {
 	if x.Kind == KindTime || y.Kind == KindTime {
 		return Value{}, errTimeOp
 	}
-	_, yn, err := align(x, y)
+	_, yn, err := align(x, y, false)
 	if err != nil {
 		return Value{}, err
 	}

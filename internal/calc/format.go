@@ -29,36 +29,55 @@ func formatValue(v Value, local *time.Location) string {
 	return s + " " + u
 }
 
+// intBases are the formats that show a whole number in a base; a value that is not a whole
+// number in int64 range (255 in hex, then / 2) falls back to decimal.
+var intBases = map[NumFormat]struct {
+	base   int
+	prefix string
+}{FmtHex: {16, "0x"}, FmtBin: {2, "0b"}, FmtOct: {8, "0o"}, FmtInt: {10, ""}}
+
 func formatPlain(x float64, f NumFormat) string {
-	switch f {
-	case FmtHex:
-		return formatInt(x, 16, "0x")
-	case FmtBin:
-		return formatInt(x, 2, "0b")
-	case FmtOct:
-		return formatInt(x, 8, "0o")
-	case FmtSci:
+	if f == FmtSci {
 		return formatSci(x)
-	case FmtInt:
-		return formatInt(x, 10, "")
+	}
+	if b, ok := intBases[f]; ok {
+		if n, whole := wholeInt(x); whole {
+			return formatInt(n, b.base, b.prefix)
+		}
 	}
 	return formatNum(x)
 }
 
-func formatInt(x float64, base int, prefix string) string {
+// wholeInt returns x as an int64 when it is a whole number, allowing float noise, in range.
+func wholeInt(x float64) (int64, bool) {
 	r := math.Round(x)
-	s := prefix + strings.ToUpper(strconv.FormatUint(uint64(math.Abs(r)), base))
-	if r < 0 {
+	if !(math.Abs(r) < 1<<63 && math.Abs(x-r) <= 1e-9*math.Max(1, math.Abs(r))) {
+		return 0, false
+	}
+	return int64(r), true
+}
+
+func formatInt(n int64, base int, prefix string) string {
+	u := uint64(n)
+	if n < 0 {
+		u = -u
+	}
+	s := prefix + strings.ToUpper(strconv.FormatUint(u, base))
+	if n < 0 {
 		return "-" + s
 	}
 	return s
 }
 
-// formatNum rounds to 10 significant digits and at most 8 decimals, with thousands
-// separators; very large or tiny magnitudes switch to scientific notation.
+// formatNum prints integers below 1e15 exactly; other numbers round to 10 significant digits
+// and at most 8 decimals. Thousands get separators; very large or tiny magnitudes switch to
+// scientific notation.
 func formatNum(x float64) string {
-	if ax := math.Abs(x); ax != 0 && (ax >= 1e15 || ax < 1e-8) {
+	if ax := math.Abs(x); ax != 0 && !(ax < 1e15 && ax >= 1e-8) {
 		return formatSci(x)
+	}
+	if x == math.Trunc(x) {
+		return group(trimZeros(strconv.FormatFloat(x, 'f', 0, 64)))
 	}
 	r := round10(x)
 	s := strconv.FormatFloat(r, 'f', -1, 64)
@@ -85,6 +104,9 @@ func trimZeros(s string) string {
 
 // formatSci renders 1.5e+20 and 2.55e+2 (no zero-padded exponent).
 func formatSci(x float64) string {
+	if math.IsInf(x, 0) || math.IsNaN(x) {
+		return strconv.FormatFloat(x, 'g', -1, 64)
+	}
 	mant, exp, _ := strings.Cut(strconv.FormatFloat(x, 'e', 9, 64), "e")
 	digits := strings.TrimLeft(exp[1:], "0")
 	if digits == "" {
@@ -114,14 +136,18 @@ func group(s string) string {
 	return sign + b.String()
 }
 
-// formatMoney renders $1,234.50, -$5, 20 CHF or 0.5 BTC. Fiat shows no decimals when
-// integral and exactly two otherwise; crypto keeps up to 8.
+// formatMoney renders $1,234.50, -$5, 20 CHF or 0.5 BTC. Fiat rounds to cents and shows no
+// decimals when that is whole; crypto rounds to 8 decimals.
 func formatMoney(x float64, code string) string {
 	ax := math.Abs(x)
-	r := round10(ax)
-	s := formatNum(ax)
-	if !cryptoCodes[code] && ax < 1e15 && r != math.Trunc(r) {
-		s = group(strconv.FormatFloat(r, 'f', 2, 64))
+	var s string
+	switch {
+	case !(ax < 1e15):
+		s = formatSci(ax)
+	case cryptoCodes[code]:
+		s = group(trimZeros(strconv.FormatFloat(ax, 'f', 8, 64)))
+	default:
+		s = group(strings.TrimSuffix(strconv.FormatFloat(ax, 'f', 2, 64), ".00"))
 	}
 	sign := ""
 	if x < 0 && strings.Trim(s, "0.,") != "" {
@@ -139,10 +165,13 @@ var timeLayouts = map[TimeKind]string{
 	Clock:    "3:04 PM",
 }
 
+// formatTime shows the zone abbreviation when the zone differs from the user's at that
+// instant; zones compare by abbreviation and offset, since the local zone's name is "Local".
 func formatTime(v Value, local *time.Location) string {
 	s := v.Time.Format(timeLayouts[v.TimeKind])
-	if v.Time.Location().String() != local.String() {
-		s += " " + v.Time.Format("MST")
+	name, offset := v.Time.Zone()
+	if localName, localOffset := v.Time.In(local).Zone(); name != localName || offset != localOffset {
+		s += " " + name
 	}
 	return s
 }

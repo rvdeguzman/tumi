@@ -1,8 +1,12 @@
 package calc
 
 import (
+	"errors"
+	"fmt"
+	"math"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -26,6 +30,7 @@ type token struct {
 	start, end int      // rune offsets in the line
 	parts      [][2]int // per-word rune ranges of a merged multi-word token
 	hl         TokenKind
+	err        error // a literal that reads as a number but has no value: overflow, Feb 30
 }
 
 var eof = &token{kind: tEOF}
@@ -65,7 +70,7 @@ func lex(rs []rune, from int) (toks []*token, comments []Span) {
 		}
 		return 0
 	}
-	depth := 0
+	var parens []bool // per open paren, whether it is a function call's
 	for i := from; i < len(rs); {
 		r := rs[i]
 		afterNumber := len(toks) > 0 && toks[len(toks)-1].kind == tNum && toks[len(toks)-1].end == i
@@ -86,7 +91,7 @@ func lex(rs []rune, from int) (toks []*token, comments []Span) {
 			comments = append(comments, Span{i, j, TokComment})
 			i = j
 		case isDigit(r) || r == '.' && isDigit(at(i+1)):
-			t := lexNumber(rs, i, depth == 0)
+			t := lexNumber(rs, i, len(parens) == 0 || !parens[len(parens)-1])
 			toks = append(toks, t)
 			i = t.end
 		case unicode.IsLetter(r) || r == '_':
@@ -110,9 +115,11 @@ func lex(rs []rune, from int) (toks []*token, comments []Span) {
 			t := lexOp(rs, i)
 			switch t.text {
 			case "(":
-				depth++
+				parens = append(parens, len(toks) > 0 && isFunctionName(toks[len(toks)-1]))
 			case ")":
-				depth--
+				if len(parens) > 0 {
+					parens = parens[:len(parens)-1]
+				}
 			}
 			toks = append(toks, t)
 			i = t.end
@@ -153,8 +160,9 @@ func lexOp(rs []rune, i int) *token {
 }
 
 // lexNumber reads a number, ISO date or clock time starting at rs[i]. Comma grouping
-// (1,000,000) applies only at top level so f(1,2) keeps its argument separator.
-func lexNumber(rs []rune, i int, top bool) *token {
+// (1,000,000) applies only when grouping is set, outside a function call's parentheses, so
+// f(1,2) keeps its argument separator.
+func lexNumber(rs []rune, i int, grouping bool) *token {
 	at := func(k int) rune {
 		if k < len(rs) {
 			return rs[k]
@@ -182,6 +190,9 @@ func lexNumber(rs []rune, i int, top bool) *token {
 		if m >= 1 && m <= 12 && d >= 1 && d <= 31 {
 			t := tok(tDate, j+6)
 			t.ymd = [3]int{y, m, d}
+			if time.Date(y, time.Month(m), d, 0, 0, 0, 0, time.UTC).Day() != d {
+				t.err = fmt.Errorf("%s is not a date", string(rs[i:j+6]))
+			}
 			return t
 		}
 	}
@@ -195,9 +206,12 @@ func lexNumber(rs []rune, i int, top bool) *token {
 				k++
 			}
 			v, err := strconv.ParseUint(strings.ReplaceAll(string(rs[i+2:k]), "_", ""), base, 64)
-			if err == nil {
+			if err == nil || errors.Is(err, strconv.ErrRange) {
 				t := tok(tNum, k)
 				t.num = float64(v)
+				if err != nil {
+					t.err = errTooLarge
+				}
 				return t
 			}
 		}
@@ -234,7 +248,7 @@ func lexNumber(rs []rune, i int, top bool) *token {
 		}
 		k++
 	}
-	if top && k-i <= 3 && k == j && validGroups(rs, k) {
+	if grouping && k-i <= 3 && k == j && validGroups(rs, k) {
 		for at(k) == ',' && isDigit(at(k+1)) {
 			b.WriteString(string(rs[k+1 : k+4]))
 			k += 4
@@ -259,7 +273,15 @@ func lexNumber(rs []rune, i int, top bool) *token {
 	}
 	t := tok(tNum, k)
 	t.num, _ = strconv.ParseFloat(b.String(), 64)
+	if math.IsInf(t.num, 0) {
+		t.err = errTooLarge
+	}
 	return t
+}
+
+func isFunctionName(t *token) bool {
+	_, ok := functions[t.low]
+	return t.kind == tWord && ok
 }
 
 func digitOK(r rune, base int) bool {

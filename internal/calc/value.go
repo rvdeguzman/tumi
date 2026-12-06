@@ -31,6 +31,7 @@ type BaseUnit struct {
 	Factor   float64
 	Offset   float64
 	Currency string // ISO code of a money unit; Factor is then USD per unit, 0 when no rate is known
+	Expand   Unit   // definition of a compound unit in other units (mph is mi/h), nil otherwise
 }
 
 func (u *BaseUnit) factor() (float64, error) {
@@ -136,8 +137,43 @@ func (u Unit) times(o Unit, sign int) Unit {
 // combine multiplies a by b^sign for arithmetic. A term of b whose unit has the same
 // dimension as a term of a is converted into that term's unit first, so km/h · min becomes
 // km and the returned scale carries the conversion. A dimensionless result folds to a plain
-// number.
+// number. When a compound unit keeps the result from reducing (mph·h), its definition is
+// substituted and the shorter result wins: 60 mph · 2 h is 120 mi.
 func combine(a, b Unit, sign int) (Unit, float64, error) {
+	u, scale, err := combineTerms(a, b, sign)
+	if err != nil || len(u) < 2 {
+		return u, scale, err
+	}
+	ea, sa, okA := a.expanded()
+	eb, sb, okB := b.expanded()
+	if !okA && !okB {
+		return u, scale, nil
+	}
+	if eu, escale, err := combineTerms(ea, eb, sign); err == nil && len(eu) < len(u) {
+		return eu, escale * sa * math.Pow(sb, float64(sign)), nil
+	}
+	return u, scale, nil
+}
+
+// expanded substitutes each compound unit's definition (mph → mi/h, acre → ft²) and returns
+// the scale that introduces; ok is false when u has no compound unit.
+func (u Unit) expanded() (Unit, float64, bool) {
+	var out Unit
+	scale, ok := 1.0, false
+	for _, t := range u {
+		if t.U.Expand == nil {
+			out = out.times(Unit{t}, 1)
+			continue
+		}
+		f, _ := t.U.Expand.factor() // compound units are never money, so this cannot fail
+		scale *= math.Pow(t.U.Factor/f, float64(t.Pow))
+		out = out.times(t.U.Expand.pow(t.Pow), 1)
+		ok = true
+	}
+	return out, scale, ok
+}
+
+func combineTerms(a, b Unit, sign int) (Unit, float64, error) {
 	out := append(Unit(nil), a...)
 	scale := 1.0
 	for _, t := range b {
@@ -182,18 +218,39 @@ func convertNum(x float64, from, to Unit) (float64, error) {
 	if from.equal(to) {
 		return x, nil
 	}
-	if from.dim() != to.dim() {
-		return 0, fmt.Errorf("can't convert %s to %s", from, to)
-	}
-	ff, err := from.factor()
-	if err != nil {
-		return 0, err
-	}
-	tf, err := to.factor()
+	ff, tf, err := factors(from, to)
 	if err != nil {
 		return 0, err
 	}
 	return (x*ff + from.offset() - to.offset()) / tf, nil
+}
+
+// convertDelta converts a difference, which has no zero shift: a rise of 9 °F is 5 °C.
+func convertDelta(x float64, from, to Unit) (float64, error) {
+	if from.equal(to) {
+		return x, nil
+	}
+	ff, tf, err := factors(from, to)
+	if err != nil {
+		return 0, err
+	}
+	return x * ff / tf, nil
+}
+
+// factors returns the base-unit factors of two units of the same dimension.
+func factors(from, to Unit) (float64, float64, error) {
+	if from.dim() != to.dim() {
+		return 0, 0, fmt.Errorf("can't convert %s to %s", from, to)
+	}
+	ff, err := from.factor()
+	if err != nil {
+		return 0, 0, err
+	}
+	tf, err := to.factor()
+	if err != nil {
+		return 0, 0, err
+	}
+	return ff, tf, nil
 }
 
 func (u Unit) String() string { return unitText(u, "") }

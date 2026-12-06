@@ -287,6 +287,96 @@ func TestLines(t *testing.T) {
 		{"2.5 in hex", errRow},
 		{"1/3", "0.33333333"},
 		{"123456789.123", "123,456,789.1"},
+
+		// A converted value is the left operand of a following operator; a line that fails
+		// as written gives no result instead of dropping a unit or conversion word.
+		{"100 EUR in USD * 2", "$220"},
+		{"5 km in m + 1", "5,001 m"},
+		{"10 km in m / 2", "5,000 m"},
+		{"255 in hex + 1", "0x100"},
+		{"1 h in min + 30 min", "90 min"},
+		{"3pm PST in Berlin + 1 hour", "1:00 AM CET"},
+		{"I won $5", "$5"},
+		{"5 km in m 3", ""},
+		{"what is 5 + 5", "10"},
+		{"I spent $5 on lunch", "$5"},
+
+		// Unit symbols in another case match when only one unit folds to them.
+		{"5 KM in miles", "3.10685596 mi"},
+		{"10 KG in lb", "22.04622622 lb"},
+		{"100 MPH in km/h", "160.9344 km/h"},
+		{"6 FT in cm", "182.88 cm"},
+		{"70 f in c", "21.11111111 °C"},
+		{"5 Miles in KM", "8.04672 km"},
+		{"1 gb in mb", ""},
+		{"5 M", "5,000,000"},
+
+		// A displayed value that overflows is an error, not a panic.
+		{"1e307 as %", errRow},
+		{"1.7e308 as a % of 1", errRow},
+
+		// Signed amount after a currency symbol.
+		{"$-5", "-$5"},
+		{"€-20 + €5", "-€15"},
+
+		// A function call after a unit and * or /.
+		{"10 km / min(2, 5)", "5 km"},
+		{"5 m * min(2, 3)", "10 m"},
+
+		// Integers below 1e15 print exactly; money rounds to cents.
+		{"2^40", "1,099,511,627,776"},
+		{"$12,345,678,901.23", "$12,345,678,901.23"},
+		{"12345678901234 + 1", "12,345,678,901,235"},
+
+		// ISO codes are currencies even without a rate.
+		{"100 SEK", "100 SEK"},
+		{"100 SEK in USD", errRow},
+		{"100 NOK in SEK", errRow},
+
+		// Base formats fall back to decimal for a value that is not a whole int64.
+		{"(255 in hex) / 2", "127.5"},
+		{"(255 in hex) * 1e30", "2.55e+32"},
+		{"(now in unix) / 86400", "20,793.83611"},
+		{"(now in unix) * 1e12", "1.79658744e+21"},
+
+		// The local zone shows no suffix, whatever its name.
+		{"Toronto time", "3:04 PM"},
+
+		// Integer conversions are range-checked.
+		{"today + 1e20 days", errRow},
+		{"fromunix(1e30)", errRow},
+		{"fromunix(-1e30)", errRow},
+		{"1 << 63", errRow},
+		{"2 m ^ 1000", errRow},
+
+		// in % is a percent conversion.
+		{"3/4 in %", "75%"},
+		{"5 in %", "500%"},
+
+		// Adding a temperature adds a difference.
+		{"20 °C + 5 K", "25 °C"},
+		{"20 °C + 5 °F", "22.77777778 °C"},
+
+		// Month arithmetic clamps to the month's end; nonexistent dates are rejected.
+		{"2024-01-31 + 1 month", "Thu, Feb 29, 2024"},
+		{"2024-03-31 - 1 month", "Thu, Feb 29, 2024"},
+		{"2024-02-30", errRow},
+
+		// Compound units reduce.
+		{"60 mph * 2 h", "120 mi"},
+		{"120 mi / 60 mph", "2 h"},
+		{"1 ha / 100 m", "100 m"},
+		{"1 acre / 10 m", "1,327.7088 ft"},
+		{"1 kWh / 2 h", "0.5 kW"},
+
+		// Overflowing literals are errors.
+		{"0xFFFFFFFFFFFFFFFFF", errRow},
+		{"5 + 0xFFFFFFFFFFFFFFFFF", errRow},
+		{"1e400", errRow},
+
+		// Comma grouping inside parentheses that are not a function call.
+		{"(1,000 + 500) * 2", "3,000"},
+		{"sqrt(1,000,000)", errRow},
 	}
 	for _, r := range rows {
 		got := evalLines(r.in)[0]
@@ -314,6 +404,9 @@ func TestDocuments(t *testing.T) {
 		{"sum and avg per block", []string{"$10", "$20", "€10", "sum", "", "2", "4", "avg", "# next", "1", "total"},
 			[]string{"$10", "$20", "€10", "$41", "", "2", "4", "3", "", "1", "1"}},
 		{"failed assignment leaves variable unset", []string{"y = 1/0", "y"}, []string{"", ""}},
+		{"a is a variable", []string{"a = 5", "b = a + 1"}, []string{"5", "6"}},
+		{"sum and avg skip sum lines", []string{"rent = 1200", "food = 300", "sum", "avg"}, []string{"1,200", "300", "1,500", "750"}},
+		{"sum twice", []string{"1", "2", "sum", "sum"}, []string{"1", "2", "3", "3"}},
 	}
 	for _, d := range docs {
 		res := NewEngine(testRate).EvalDocument(d.lines, testNow)
@@ -332,6 +425,14 @@ func TestErrors(t *testing.T) {
 		{"1/0", "division by zero"},
 		{"5 km in kg", "can't convert km to kg"},
 		{"10 CAD in USD", "no rate for CAD"},
+		{"100 SEK in USD", "no rate for SEK"},
+		{"total = 100 + 50", "total is reserved"},
+		{"sqrt = 2", "sqrt is reserved"},
+		{"1e307 as %", "number too large"},
+		{"0xFFFFFFFFFFFFFFFFF", "number too large"},
+		{"2024-02-30", "2024-02-30 is not a date"},
+		{"1 << 63", "result out of range"},
+		{"fromunix(1e30)", "date out of range"},
 	}
 	for _, r := range rows {
 		got := evalLines(r.in)[0]

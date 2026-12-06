@@ -16,6 +16,11 @@ func dayOf(t time.Time, offset int) Value {
 	return timeValue(time.Date(y, m, d+offset, 0, 0, 0, 0, t.Location()), Date)
 }
 
+var errDateRange = errors.New("date out of range")
+
+// maxYears bounds how far date arithmetic may move a time.
+const maxYears = 10000
+
 // addTime handles + and − when a time is involved: time ± duration, duration + time,
 // and time − time.
 func addTime(a, b Value, sign float64) (Value, error) {
@@ -39,7 +44,10 @@ func addTime(a, b Value, sign float64) (Value, error) {
 	if len(b.Unit) == 1 && b.Unit[0].Pow == 1 {
 		if months, ok := calendarMonths[b.Unit[0].U.Sym]; ok {
 			if m := x * float64(months); m == math.Trunc(m) {
-				a.Time = t.AddDate(0, int(m), 0)
+				if !(math.Abs(m) <= 12*maxYears) {
+					return Value{}, errDateRange
+				}
+				a.Time = addMonths(t, int(m))
 				return a, nil
 			}
 		}
@@ -47,14 +55,29 @@ func addTime(a, b Value, sign float64) (Value, error) {
 	f, _ := b.Unit.factor()
 	secs := x * f
 	if days := secs / day; days == math.Trunc(days) {
+		if !(math.Abs(days) <= 366*maxYears) {
+			return Value{}, errDateRange
+		}
 		a.Time = t.AddDate(0, 0, int(days)) // keeps the wall clock across DST changes
 		return a, nil
+	}
+	if !(math.Abs(secs) < math.MaxInt64/1e9) {
+		return Value{}, errDateRange
 	}
 	a.Time = t.Add(time.Duration(math.Round(secs * 1e9)))
 	if a.TimeKind == Date {
 		a.TimeKind = DateTime
 	}
 	return a, nil
+}
+
+// addMonths moves t by m calendar months, clamping the day to the end of the target month:
+// Jan 31 + 1 month is Feb 29 in a leap year.
+func addMonths(t time.Time, m int) time.Time {
+	y, mo, d := t.Date()
+	first := time.Date(y, mo+time.Month(m), 1, t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), t.Location())
+	last := first.AddDate(0, 1, -1).Day()
+	return first.AddDate(0, 0, min(d, last)-1)
 }
 
 // timeDiff is a − b: whole calendar days between dates, hours between clock times,
@@ -98,7 +121,11 @@ func toUnix(v Value) (Value, error) {
 	return Value{Num: float64(v.Time.Unix()), Format: FmtInt}, nil
 }
 
-func fromUnix(x float64, loc *time.Location) Value {
+// fromUnix reads seconds since 1970 as a time; it covers years 1 through 9999.
+func fromUnix(x float64, loc *time.Location) (Value, error) {
+	if !(x >= -62135596800 && x <= 253402300799) {
+		return Value{}, errDateRange
+	}
 	sec, frac := math.Modf(x)
-	return timeValue(time.Unix(int64(sec), int64(frac*1e9)).In(loc), DateTime)
+	return timeValue(time.Unix(int64(sec), int64(frac*1e9)).In(loc), DateTime), nil
 }

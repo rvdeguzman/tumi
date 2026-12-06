@@ -75,7 +75,8 @@ func (p *parser) check(v Value, err error) Value {
 	return v
 }
 
-// conv: expr { (in|into|to|as|->) target }
+// conv: expr { (in|into|to|as|->) target [operator operand …] }. A converted value is the left
+// operand of a following binary operator: 100 EUR in USD * 2 is $220.
 func (p *parser) conv() Value {
 	v := p.bitor()
 	for {
@@ -84,18 +85,20 @@ func (p *parser) conv() Value {
 			return v
 		}
 		p.take(TokKeyword)
-		if t.low == "as" {
-			if word, ok := p.asPercentPhrase(); ok {
-				v = p.check(asPercent(word, v, p.bitor()))
-				continue
-			}
+		if word, ok := p.asPercentPhrase(t); ok {
+			v = p.check(asPercent(word, v, p.bitor()))
+			continue
 		}
-		v = p.target(v)
+		v = p.bitorFrom(p.bitandFrom(p.shiftFrom(p.additiveFrom(p.termFrom(p.target(v))))))
 	}
 }
 
-// asPercentPhrase matches the "a % of" / "% on" … tail of "X as a % of Y".
-func (p *parser) asPercentPhrase() (string, bool) {
+// asPercentPhrase matches the "a % of" / "% on" … tail of "X as a % of Y" after the
+// conversion word conv. Only there is "a" a filler; elsewhere it is an ordinary name.
+func (p *parser) asPercentPhrase(conv *token) (string, bool) {
+	if conv.low != "as" {
+		return "", false
+	}
 	k := 0
 	if isWord(p.peekAt(k), "a") {
 		k++
@@ -151,8 +154,9 @@ func (p *parser) target(v Value) Value {
 }
 
 // bitor: bitand { (| | xor) bitand }
-func (p *parser) bitor() Value {
-	v := p.bitand()
+func (p *parser) bitor() Value { return p.bitorFrom(p.bitand()) }
+
+func (p *parser) bitorFrom(v Value) Value {
 	for t := p.peek(); isOp(t, "|") || isWord(t, "xor"); t = p.peek() {
 		p.take(TokOperator)
 		op := t.text
@@ -165,8 +169,9 @@ func (p *parser) bitor() Value {
 }
 
 // bitand: shift { & shift }
-func (p *parser) bitand() Value {
-	v := p.shift()
+func (p *parser) bitand() Value { return p.bitandFrom(p.shift()) }
+
+func (p *parser) bitandFrom(v Value) Value {
 	for isOp(p.peek(), "&") {
 		p.take(TokOperator)
 		v = p.check(bitwise("&", v, p.shift()))
@@ -175,8 +180,9 @@ func (p *parser) bitand() Value {
 }
 
 // shift: additive { (<< | >>) additive }
-func (p *parser) shift() Value {
-	v := p.additive()
+func (p *parser) shift() Value { return p.shiftFrom(p.additive()) }
+
+func (p *parser) shiftFrom(v Value) Value {
 	for t := p.peek(); isOp(t, "<<") || isOp(t, ">>"); t = p.peek() {
 		p.take(TokOperator)
 		v = p.check(bitwise(t.text, v, p.additive()))
@@ -197,8 +203,9 @@ func addSign(t *token) float64 {
 }
 
 // additive: term { (+ | - | plus | and | with | minus | without) term }
-func (p *parser) additive() Value {
-	v := p.term()
+func (p *parser) additive() Value { return p.additiveFrom(p.term()) }
+
+func (p *parser) additiveFrom(v Value) Value {
 	for sign := addSign(p.peek()); sign != 0; sign = addSign(p.peek()) {
 		p.take(TokOperator)
 		v = p.check(add(v, p.term(), sign))
@@ -217,8 +224,9 @@ func mulOp(t *token) string {
 }
 
 // term: unary { (* | / | mod | % | times | …) unary | p% (of|on|off) [what is] unary | implicit }
-func (p *parser) term() Value {
-	v := p.unary()
+func (p *parser) term() Value { return p.termFrom(p.unary()) }
+
+func (p *parser) termFrom(v Value) Value {
 	for {
 		t := p.peek()
 		if v.Percent && t.kind == tWord && percentWords[t.low] != nil {
@@ -392,9 +400,11 @@ func (p *parser) unitTail(u Unit) Unit {
 		}
 		save := p.pos
 		p.pos++
-		// after a slash, a variable or a currency-prefixed amount ($1 / €1) is an operand
+		// after a slash, a variable, a function call or a currency-prefixed amount ($1 / €1)
+		// is an operand
 		next := p.peek()
-		if next.kind == tWord && (p.env.isVar(next.text) || p.env.currency(next) != nil && p.peekAt(1).kind == tNum) {
+		_, isFn := functions[next.low]
+		if next.kind == tWord && (p.env.isVar(next.text) || isFn && isOp(p.peekAt(1), "(") || p.env.currency(next) != nil && p.peekAt(1).kind == tNum) {
 			p.pos = save
 			return u
 		}
@@ -431,7 +441,7 @@ func (p *parser) unitTerm() (Unit, bool) {
 		if isOp(p.peekAt(1), "-") {
 			k, neg = 2, -1
 		}
-		if e := p.peekAt(k); e.kind == tNum && e.num == math.Trunc(e.num) {
+		if e := p.peekAt(k); e.kind == tNum && e.num == math.Trunc(e.num) && math.Abs(e.num) <= maxUnitPow {
 			for range k + 1 {
 				p.take(TokOperator)
 			}
@@ -451,7 +461,7 @@ func (p *parser) inchAt(i int) bool {
 	t := p.toks[i+1]
 	switch t.kind {
 	case tOp:
-		return t.text != "("
+		return t.text != "(" && t.text != "%" // 5 in % is a percent conversion
 	case tWord:
 		return convWords[t.low] || keywords[t.low] == TokOperator
 	}
@@ -465,12 +475,18 @@ func (p *parser) primary() Value {
 	switch t.kind {
 	case tNum:
 		p.take(TokNumber)
+		if t.err != nil {
+			return p.check(Value{}, t.err)
+		}
 		return number(t.num)
 	case tClock:
 		p.take(TokNumber)
 		return clockToday(now, t.ymd[0], t.ymd[1], t.ymd[2])
 	case tDate:
 		p.take(TokNumber)
+		if t.err != nil {
+			return p.check(Value{}, t.err)
+		}
 		return timeValue(time.Date(t.ymd[0], time.Month(t.ymd[1]), t.ymd[2], 0, 0, 0, 0, now.Location()), Date)
 	case tOp:
 		if t.text == "(" {
@@ -506,9 +522,21 @@ func (p *parser) word() Value {
 	t := p.peek()
 	e := p.env
 	if cur := e.currency(t); cur != nil {
-		if next := p.peekAt(1); next.kind == tNum || isOp(next, "(") {
+		// $5, $(2+3), and a signed amount after the symbol: $-5
+		k, sign := 1, 1.0
+		if s := p.peekAt(1); isOp(s, "-") || isOp(s, "+") {
+			k = 2
+			if s.text == "-" {
+				sign = -1
+			}
+		}
+		if next := p.peekAt(k); next.kind == tNum || isOp(next, "(") {
 			p.take(TokUnit)
+			if k == 2 {
+				p.take(TokOperator)
+			}
 			v := p.primary()
+			v.Num *= sign
 			for {
 				f, ok := scaleOf(p.peek())
 				if !ok {

@@ -2,8 +2,8 @@ package calc
 
 import "math"
 
-// keywords maps every reserved word (lowercase) to its highlight. Reserved words cannot be
-// assigned, and fuzzy parsing may drop them when they are out of place.
+// keywords maps every reserved word (lowercase) to its highlight. Assigning a reserved word
+// is an error, and fuzzy parsing may drop a filler or word operator when it is out of place.
 var keywords = map[string]TokenKind{
 	// conversion
 	"in": TokKeyword, "into": TokKeyword, "to": TokKeyword, "as": TokKeyword,
@@ -14,8 +14,8 @@ var keywords = map[string]TokenKind{
 	// references
 	"prev": TokKeyword, "sum": TokKeyword, "total": TokKeyword, "avg": TokKeyword, "average": TokKeyword,
 	"now": TokKeyword, "today": TokKeyword, "tomorrow": TokKeyword, "yesterday": TokKeyword, "time": TokKeyword,
-	// percent phrasing fillers
-	"what": TokKeyword, "is": TokKeyword, "a": TokKeyword,
+	// percent phrasing fillers ("a" in "as a % of" is matched there, not reserved)
+	"what": TokKeyword, "is": TokKeyword,
 	// word operators
 	"plus": TokOperator, "and": TokOperator, "with": TokOperator, "minus": TokOperator, "without": TokOperator,
 	"times": TokOperator, "multiplied by": TokOperator, "mul": TokOperator, "divided by": TokOperator,
@@ -25,6 +25,9 @@ var keywords = map[string]TokenKind{
 
 // convWords start a conversion (besides the -> and → operators).
 var convWords = map[string]bool{"in": true, "into": true, "to": true, "as": true}
+
+// fillers are the keywords besides the word operators that fuzzy parsing may drop.
+var fillers = map[string]bool{"what": true, "is": true}
 
 // addWords are the additive word operators and their sign.
 var addWords = map[string]float64{"plus": 1, "and": 1, "with": 1, "minus": -1, "without": -1}
