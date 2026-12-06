@@ -25,9 +25,17 @@ type Editor struct {
 	undo, redo []snapshot
 	group      editGroup // kind of the last edit, for coalescing
 	groupAt    time.Time
-	version    int // bumped by every change to the text
+	changing   bool // a change is open (BeginChange): all its edits undo as one step
+	changed    bool // the open change has pushed its undo point
+	version    int  // bumped by every change to the text
 	now        func() time.Time
 }
+
+// pos is a buffer position: a row and a rune column on a grapheme boundary of that row.
+type pos struct{ row, col int }
+
+// before reports whether p comes before q in the buffer.
+func (p pos) before(q pos) bool { return p.row < q.row || p.row == q.row && p.col < q.col }
 
 type snapshot struct {
 	lines    [][]rune
@@ -123,13 +131,30 @@ func (e *Editor) Version() int { return e.version }
 // same group within coalesceWindow.
 func (e *Editor) begin(g editGroup) {
 	now := e.now()
-	if g == groupNone || g != e.group || now.Sub(e.groupAt) >= coalesceWindow {
+	switch {
+	case e.changing:
+		if !e.changed {
+			e.undo = pushSnapshot(e.undo, e.snap())
+			e.redo = nil
+			e.changed = true
+		}
+	case g == groupNone || g != e.group || now.Sub(e.groupAt) >= coalesceWindow:
 		e.undo = pushSnapshot(e.undo, e.snap())
 		e.redo = nil
 	}
 	e.group, e.groupAt = g, now
 	e.version++
 	e.want = -1
+}
+
+// BeginChange opens a change: every edit until EndChange undoes as one step. The undo point
+// is taken at the first edit, so a change that edits nothing leaves no step behind.
+func (e *Editor) BeginChange() { e.changing, e.changed = true, false }
+
+// EndChange closes the change BeginChange opened.
+func (e *Editor) EndChange() {
+	e.changing = false
+	e.group = groupNone
 }
 
 func pushSnapshot(stack []snapshot, s snapshot) []snapshot {
@@ -287,6 +312,41 @@ func concat(parts ...[]rune) []rune {
 	return out
 }
 
+// Slice returns the text from a up to b (a at or before b), lines joined with '\n'.
+func (e *Editor) Slice(a, b pos) string {
+	if a.row == b.row {
+		return string(e.lines[a.row][a.col:b.col])
+	}
+	var sb strings.Builder
+	sb.WriteString(string(e.lines[a.row][a.col:]))
+	for r := a.row + 1; r < b.row; r++ {
+		sb.WriteByte('\n')
+		sb.WriteString(string(e.lines[r]))
+	}
+	sb.WriteByte('\n')
+	sb.WriteString(string(e.lines[b.row][:b.col]))
+	return sb.String()
+}
+
+// Replace replaces the text from a up to b (a at or before b) with text, as one edit, and
+// leaves the cursor after the inserted text.
+func (e *Editor) Replace(a, b pos, text string) {
+	rs := sanitize(text)
+	if a == b && len(rs) == 0 {
+		return
+	}
+	e.begin(groupNone)
+	merged := concat(e.lines[a.row][:a.col], e.lines[b.row][b.col:])
+	e.lines = slices.Replace(e.lines, a.row, b.row+1, merged)
+	e.row = a.row
+	if len(rs) == 0 {
+		e.col = snapCol(merged, a.col)
+		return
+	}
+	e.col = a.col
+	e.insert(rs)
+}
+
 // Undo restores the state before the last edit group. It reports whether anything changed.
 func (e *Editor) Undo() bool { return e.travel(&e.undo, &e.redo) }
 
@@ -303,6 +363,7 @@ func (e *Editor) travel(from, to *[]snapshot) bool {
 	*to = pushSnapshot(*to, e.snap())
 	e.lines, e.row, e.col = s.lines, s.row, s.col
 	e.version++
+	e.changed = false // an edit after this starts a new undo step, even inside an open change
 	e.moved()
 	return true
 }
@@ -372,6 +433,22 @@ func (e *Editor) DocEnd() {
 	e.row = len(e.lines) - 1
 	e.col = len(e.lines[e.row])
 	e.moved()
+}
+
+// SetCursor moves the cursor to p, clamped into the buffer and onto a grapheme boundary.
+func (e *Editor) SetCursor(p pos) {
+	e.row = clamp(p.row, 0, len(e.lines)-1)
+	line := e.lines[e.row]
+	e.col = snapCol(line, clamp(p.col, 0, len(line)))
+	e.moved()
+}
+
+// ontoChar moves a cursor past the end of a non-empty line back onto its last grapheme, where
+// vim's Normal mode keeps it. The preferred column survives, so j and k still remember it.
+func (e *Editor) ontoChar() {
+	if line := e.lines[e.row]; e.col == len(line) && e.col > 0 {
+		e.col = prevBoundary(line, e.col)
+	}
 }
 
 // Up moves one line up, keeping the preferred display column.

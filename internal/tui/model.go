@@ -65,11 +65,13 @@ type model struct {
 	flash      string
 	flashUntil time.Time
 	quitArmed  bool // a save failed on quit; the next quit key leaves without saving
+
+	vim *vim // nil unless vim keys are on
 }
 
-// Run opens path in the full-screen editor. A missing file starts with seed and is created on
-// the first save; with no seed it starts empty and unmodified.
-func Run(path, seed string) error {
+// Run opens path in the full-screen editor, with vim keys when vimKeys is set. A missing file
+// starts with seed and is created on the first save; with no seed it starts empty and unmodified.
+func Run(path, seed string, vimKeys bool) error {
 	text, exists, err := loadDoc(path)
 	if err != nil {
 		return err
@@ -85,6 +87,9 @@ func Run(path, seed string) error {
 	m.ratesUpdated = r.Updated
 	m.refresh = rates.Refresh
 	m.ratesBusy = stale
+	if vimKeys {
+		m.vim = &vim{}
+	}
 	_, err = tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion()).Run()
 	return err
 }
@@ -149,20 +154,52 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		save := tea.Tick(autosaveDelay, func(time.Time) tea.Msg { return saveMsg{v} })
 		cmd = tea.Batch(cmd, save)
 	}
+	if m.vim != nil && m.vim.mode != vimInsert {
+		m.ed.ontoChar() // Normal and Visual mode keep the cursor on a character
+	}
 	m.lay = newLayout(m.lay.width, m.lay.height, m.results)
 	m.ed.Follow(m.lay.editH, m.lay.textW)
 	return m, cmd
 }
 
-// handleKey maps keys to editor actions. Bubble Tea v1 reads legacy terminal input, so some
-// combinations never arrive as such:
-//   - ctrl+shift+z sends the same byte as ctrl+z; redo is alt+z (Option as Meta/Esc+) or ctrl+].
-//   - macOS terminals send option+←/→ as ESC b / ESC f ("alt+b"/"alt+f") or as CSI 1;3D/C
-//     ("alt+left"/"alt+right"); both are bound. ctrl+←/→ usually belongs to Mission Control.
+// handleKey routes a key to the help overlay, the keys every mode shares, vim keys or plain
+// editing.
 func (m *model) handleKey(k tea.KeyMsg) tea.Cmd {
 	if m.help {
 		return m.handleHelpKey(k)
 	}
+	if cmd, ok := m.appKey(k.String()); ok {
+		return cmd
+	}
+	if m.vim != nil {
+		return m.vimKey(k)
+	}
+	return m.editKey(k)
+}
+
+// appKey runs the keys that work in every mode; it reports false for any other key.
+func (m *model) appKey(key string) (tea.Cmd, bool) {
+	switch key {
+	case "ctrl+s":
+		m.saveNow()
+	case "ctrl+y":
+		return m.copyResult(), true
+	case "f1", "ctrl+_":
+		m.openHelp()
+	case "ctrl+q", "ctrl+c":
+		return m.quit(), true
+	default:
+		return nil, false
+	}
+	return nil, true
+}
+
+// editKey maps keys to editor actions. Bubble Tea v1 reads legacy terminal input, so some
+// combinations never arrive as such:
+//   - ctrl+shift+z sends the same byte as ctrl+z; redo is alt+z (Option as Meta/Esc+) or ctrl+].
+//   - macOS terminals send option+←/→ as ESC b / ESC f ("alt+b"/"alt+f") or as CSI 1;3D/C
+//     ("alt+left"/"alt+right"); both are bound. ctrl+←/→ usually belongs to Mission Control.
+func (m *model) editKey(k tea.KeyMsg) tea.Cmd {
 	if k.Paste {
 		m.ed.Paste(string(k.Runes))
 		return nil
@@ -217,24 +254,25 @@ func (m *model) handleKey(k tea.KeyMsg) tea.Cmd {
 		ed.Undo()
 	case "alt+z", "alt+Z", "ctrl+]":
 		ed.Redo()
-	case "ctrl+s":
-		if err := m.save(); err != nil {
-			m.setFlash("save failed: " + err.Error())
-		} else {
-			m.setFlash("saved")
-		}
-	case "ctrl+y":
-		return m.copyResult()
 	case "ctrl+r":
-		if !m.ratesBusy {
-			return m.fetchRates()
-		}
-	case "f1", "ctrl+_":
-		m.openHelp()
-	case "ctrl+q", "ctrl+c":
-		return m.quit()
+		return m.refreshRates()
 	}
 	return nil
+}
+
+func (m *model) saveNow() {
+	if err := m.save(); err != nil {
+		m.setFlash("save failed: " + err.Error())
+	} else {
+		m.setFlash("saved")
+	}
+}
+
+func (m *model) refreshRates() tea.Cmd {
+	if m.ratesBusy {
+		return nil
+	}
+	return m.fetchRates()
 }
 
 func (m *model) handleHelpKey(k tea.KeyMsg) tea.Cmd {
@@ -277,7 +315,7 @@ func (m *model) openHelp() {
 }
 
 func (m *model) scrollHelp(n int) {
-	total := len(helpLines(m.helpResults, m.helpWidth(), m.th))
+	total := len(helpLines(m.helpResults, m.helpWidth(), m.th, m.vim != nil))
 	m.helpTop = clamp(m.helpTop+n, 0, max(0, total-helpVisible(m.lay)))
 }
 
@@ -355,9 +393,15 @@ func ago(d time.Duration) string {
 }
 
 func (m *model) statusLeft() string {
+	if v := m.vim; v != nil && v.mode == vimCommand {
+		return ":" + string(v.cmdline) + "█"
+	}
 	parts := []string{filepath.Base(m.path)}
 	if m.ed.Version() != m.savedVersion {
 		parts[0] += " ●"
+	}
+	if m.vim != nil {
+		parts = append([]string{m.vim.status()}, parts...)
 	}
 	parts = append(parts, m.ratesStatus())
 	row, _ := m.ed.Cursor()
@@ -370,19 +414,26 @@ func (m *model) statusLeft() string {
 	return strings.Join(parts, " · ")
 }
 
+func (m *model) hints() []hint {
+	if m.vim == nil {
+		return statusHints
+	}
+	return vimHints[m.vim.mode]
+}
+
 func (m *model) View() string {
 	if m.lay.width <= 0 || m.lay.height <= 0 {
 		return ""
 	}
 	var b strings.Builder
 	if m.help {
-		renderHelp(&b, helpLines(m.helpResults, m.helpWidth(), m.th), m.helpTop, m.lay, m.th)
+		renderHelp(&b, helpLines(m.helpResults, m.helpWidth(), m.th, m.vim != nil), m.helpTop, m.lay, m.th)
 	} else {
-		renderEditor(&b, m.ed, m.results, m.lay, m.th)
+		renderEditor(&b, m.ed, m.results, m.lay, m.th, m.visualSpan())
 	}
 	if m.lay.editH > 0 {
 		b.WriteByte('\n')
 	}
-	renderStatus(&b, m.statusLeft(), statusHints, m.lay.width, m.th)
+	renderStatus(&b, m.statusLeft(), m.hints(), m.lay.width, m.th)
 	return b.String()
 }

@@ -9,12 +9,14 @@ import (
 	"tumi/internal/calc"
 )
 
-// Style slots of a row: one per calc.TokenKind, then unhighlighted text, then the cursor cell.
+// Style slots of a row: one per calc.TokenKind, then unhighlighted text, the cursor cell and
+// selected text.
 const (
 	nKinds   = int(calc.TokText) + 1
 	stPlain  = nKinds
 	stCursor = nKinds + 1
-	nStyles  = nKinds + 2
+	stSelect = nKinds + 2
+	nStyles  = nKinds + 3
 )
 
 type rowStyles [nStyles]lipgloss.Style
@@ -51,12 +53,14 @@ func defaultTheme() *theme {
 	row[calc.TokText] = s().Foreground(ac("#6E7781", "#7D8590"))
 	row[stPlain] = s()
 	row[stCursor] = s().Reverse(true)
+	row[stSelect] = s().Background(ac("#B6D7FF", "#264F78"))
 
 	var cur rowStyles
 	for i, st := range row {
 		cur[i] = st.Background(cursorBg)
 	}
 	cur[stCursor] = row[stCursor]
+	cur[stSelect] = row[stSelect]
 
 	return &theme{
 		row:         row,
@@ -99,8 +103,9 @@ func newLayout(width, height int, results []calc.LineResult) layout {
 	}
 }
 
-// renderEditor draws the document rows: highlighted text left, result right-aligned.
-func renderEditor(b *strings.Builder, ed *Editor, results []calc.LineResult, lay layout, th *theme) {
+// renderEditor draws the document rows: highlighted text left, result right-aligned. sel is
+// the Visual selection to highlight, or nil.
+func renderEditor(b *strings.Builder, ed *Editor, results []calc.LineResult, lay layout, th *theme, sel *span) {
 	lines := ed.Lines()
 	crow, ccol := ed.Cursor()
 	for y := range lay.editH {
@@ -116,11 +121,12 @@ func renderEditor(b *strings.Builder, ed *Editor, results []calc.LineResult, lay
 		if i < len(results) {
 			res = results[i]
 		}
+		selFrom, selTo := sel.cols(i, lines[i])
 		if i == crow {
-			renderText(b, lines[i], res.Spans, ed.HScroll(), lay.textW, ccol, &th.curRow)
+			renderText(b, lines[i], res.Spans, ed.HScroll(), lay.textW, ccol, selFrom, selTo, &th.curRow)
 			renderResult(b, res, lay.resW, true, th)
 		} else {
-			renderText(b, lines[i], res.Spans, 0, lay.textW, -1, &th.row)
+			renderText(b, lines[i], res.Spans, 0, lay.textW, -1, selFrom, selTo, &th.row)
 			renderResult(b, res, lay.resW, false, th)
 		}
 	}
@@ -153,8 +159,9 @@ func (s *segments) flush() {
 
 // renderText writes exactly width display columns of line starting at display column from.
 // cursor is the cursor's rune index (a grapheme boundary), or -1 for a non-cursor line; a
-// non-cursor line that does not fit ends with "…".
-func renderText(b *strings.Builder, line []rune, spans []calc.Span, from, width, cursor int, st *rowStyles) {
+// non-cursor line that does not fit ends with "…". Runes [selFrom, selTo) are selected, and
+// a selTo past the line end selects the cell after it too.
+func renderText(b *strings.Builder, line []rune, spans []calc.Span, from, width, cursor, selFrom, selTo int, st *rowStyles) {
 	if width <= 0 {
 		return
 	}
@@ -175,6 +182,9 @@ func renderText(b *strings.Builder, line []rune, spans []calc.Span, from, width,
 		if si < len(spans) && spans[si].Start <= c.start && int(spans[si].Kind) < nKinds {
 			style = int(spans[si].Kind)
 		}
+		if selFrom <= c.start && c.start < selTo {
+			style = stSelect
+		}
 		if c.start == cursor {
 			style = stCursor
 		}
@@ -190,8 +200,12 @@ func renderText(b *strings.Builder, line []rune, spans []calc.Span, from, width,
 		}
 		x += w
 	}
-	if !clipped && cursor == len(line) && seg.filled < width {
+	switch {
+	case clipped || seg.filled >= width:
+	case cursor == len(line):
 		seg.put(stCursor, " ", 1)
+	case selTo > len(line):
+		seg.put(stSelect, " ", 1)
 	}
 	if ellipsis {
 		seg.put(stPlain, "…", 1)

@@ -27,7 +27,7 @@ func renderRowsTheme(t *testing.T, ed *Editor, results []calc.LineResult, width,
 	lay := newLayout(width, height, results)
 	ed.Follow(lay.editH, lay.textW)
 	var b strings.Builder
-	renderEditor(&b, ed, results, lay, th)
+	renderEditor(&b, ed, results, lay, th, nil)
 	rows := strings.Split(b.String(), "\n")
 	for i, r := range rows {
 		if w := lipgloss.Width(r); w != width {

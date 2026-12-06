@@ -87,7 +87,7 @@ var helpSections = []helpSection{
 }
 
 // helpKeys documents key bindings. Redo has several bindings because bubbletea v1 cannot tell
-// ctrl+shift+z from ctrl+z (see model.handleKey).
+// ctrl+shift+z from ctrl+z (see model.editKey).
 var helpKeys = [][2]string{
 	{"^S", "save now (autosaves after 0.5s)"},
 	{"^Y", "copy the current line's result"},
@@ -102,6 +102,20 @@ var helpKeys = [][2]string{
 	{"^Q  ^C", "save and quit"},
 }
 
+// helpVimKeys documents vim keys; the cheat sheet shows them when vim keys are on.
+var helpVimKeys = [][2]string{
+	{"i a I A o O", "insert; esc or ^[ back to normal"},
+	{"h j k l  w b e  W B E", "move; a count repeats: 3w"},
+	{"0 ^ $  gg G  { }", "line start / end, top / bottom, block"},
+	{"f F t T  ; ,", "find a character in the line"},
+	{"d c y + motion", "dd cc yy, diw ciw yap, d3w"},
+	{"x X D C s S r J ~", "edit at the cursor"},
+	{"p P  u ^R  .", "put, undo / redo, repeat change"},
+	{"v V  o", "select characters / lines, other end"},
+	{":w :q :wq :x :q!", "save, quit (q! without saving)"},
+	{":12  :rates  :help", "go to line, refresh rates, this help"},
+}
+
 // helpDoc is the document of all cheat sheet examples, one header line per section.
 func helpDoc() []string {
 	var doc []string
@@ -113,16 +127,18 @@ func helpDoc() []string {
 }
 
 // helpLines lays out the cheat sheet body at most width columns wide; results holds the
-// evaluation of helpDoc().
-func helpLines(results []calc.LineResult, width int, th *theme) []string {
+// evaluation of helpDoc(). vimKeys adds the vim keys section.
+func helpLines(results []calc.LineResult, width int, th *theme, vimKeys bool) []string {
 	exprW := 0
 	for _, s := range helpSections {
 		for _, ex := range s.examples {
 			exprW = max(exprW, uniseg.StringWidth(ex))
 		}
 	}
-	for _, k := range helpKeys {
-		exprW = max(exprW, uniseg.StringWidth(k[0]))
+	for _, keys := range [][][2]string{helpKeys, helpVimKeys} {
+		for _, k := range keys {
+			exprW = max(exprW, uniseg.StringWidth(k[0]))
+		}
 	}
 
 	row := func(left, right string, accent bool) string {
@@ -148,6 +164,12 @@ func helpLines(results []calc.LineResult, width int, th *theme) []string {
 	lines = append(lines, heading("Keys"))
 	for _, k := range helpKeys {
 		lines = append(lines, row(k[0], k[1], false))
+	}
+	if vimKeys {
+		lines = append(lines, "", heading("Vim keys"))
+		for _, k := range helpVimKeys {
+			lines = append(lines, row(k[0], k[1], false))
+		}
 	}
 	return lines
 }

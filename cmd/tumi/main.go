@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +25,7 @@ const usage = `tumi - a calculator notepad that answers every line as you type
 Usage:
   tumi                  open the scratch document ($TUMI_FILE or the user config dir)
   tumi --demo           open a throwaway tour of every feature
+  tumi --vim [FILE]     edit with vim keys (works with --demo too)
   tumi FILE             open FILE (an existing file, or a new *.tumi, *.numi, *.txt)
   tumi EXPR...          evaluate EXPR and print the result
   tumi -e EXPR          evaluate EXPR; "\n" separates lines
@@ -37,6 +39,10 @@ Examples:
 Options:
   -h, --help            show this help
   --version             print the version
+  --vim                 vim keys: Normal, Insert and Visual modes, :w :q (F1 lists them)
+
+Environment:
+  TUMI_VIM=1            turn vim keys on without --vim
 `
 
 const cliRatesTimeout = 3 * time.Second
@@ -44,13 +50,14 @@ const cliRatesTimeout = 3 * time.Second
 func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
+	args, vim := vimKeys(args, os.Getenv("TUMI_VIM"))
 	if len(args) == 0 {
 		if stdinIsTerminal() {
 			path, err := tui.ScratchPath()
 			if err != nil {
 				return fail(err)
 			}
-			return runTUI(path, "")
+			return runTUI(path, "", vim)
 		}
 		return evalStdin()
 	}
@@ -62,7 +69,7 @@ func run(args []string) int {
 		fmt.Println("tumi", version)
 		return 0
 	case "--demo":
-		return runDemo()
+		return runDemo(vim)
 	case "-e":
 		if len(args) < 2 {
 			fmt.Fprint(os.Stderr, usage)
@@ -71,26 +78,33 @@ func run(args []string) int {
 		return evalExpr(strings.Join(args[1:], " "))
 	}
 	if len(args) == 1 && isDocument(args[0]) {
-		return runTUI(args[0], "")
+		return runTUI(args[0], "", vim)
 	}
 	return evalExpr(strings.Join(args, " "))
 }
 
-func runTUI(path, seed string) int {
-	if err := tui.Run(path, seed); err != nil {
+// vimKeys removes every --vim from args and reports whether vim keys are on: a --vim was
+// there, or env (TUMI_VIM) is set to anything but "" or "0".
+func vimKeys(args []string, env string) ([]string, bool) {
+	rest := slices.DeleteFunc(slices.Clone(args), func(a string) bool { return a == "--vim" })
+	return rest, len(rest) < len(args) || env != "" && env != "0"
+}
+
+func runTUI(path, seed string, vim bool) int {
+	if err := tui.Run(path, seed, vim); err != nil {
 		return fail(err)
 	}
 	return 0
 }
 
 // runDemo opens the tour in a temporary file, so trying it never touches the scratch document.
-func runDemo() int {
+func runDemo(vim bool) int {
 	dir, err := os.MkdirTemp("", "tumi-demo")
 	if err != nil {
 		return fail(err)
 	}
 	defer os.RemoveAll(dir)
-	return runTUI(filepath.Join(dir, "demo.tumi"), tui.Tour)
+	return runTUI(filepath.Join(dir, "demo.tumi"), tui.Tour, vim)
 }
 
 func fail(err error) int {
