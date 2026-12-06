@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/mattn/go-runewidth"
+	"github.com/rivo/uniseg"
 
 	"tumi/internal/calc"
 )
@@ -82,7 +82,7 @@ type layout struct {
 func newLayout(width, height int, results []calc.LineResult) layout {
 	widest := 0
 	for _, r := range results {
-		w := runewidth.StringWidth(r.Text)
+		w := uniseg.StringWidth(r.Text)
 		if r.Err != nil {
 			w = max(w, 1) // room for ⚠
 		}
@@ -152,8 +152,8 @@ func (s *segments) flush() {
 }
 
 // renderText writes exactly width display columns of line starting at display column from.
-// cursor is the cursor's rune index, or -1 for a non-cursor line; a non-cursor line that does
-// not fit ends with "…".
+// cursor is the cursor's rune index (a grapheme boundary), or -1 for a non-cursor line; a
+// non-cursor line that does not fit ends with "…".
 func renderText(b *strings.Builder, line []rune, spans []calc.Span, from, width, cursor int, st *rowStyles) {
 	if width <= 0 {
 		return
@@ -166,27 +166,27 @@ func renderText(b *strings.Builder, line []rune, spans []calc.Span, from, width,
 	}
 	x, si := 0, 0
 	clipped := false
-	for i, r := range line {
-		w := runewidth.RuneWidth(r)
+	for c := range clusters(line) {
+		w := c.width
 		style := stPlain
-		for si < len(spans) && spans[si].End <= i {
+		for si < len(spans) && spans[si].End <= c.start {
 			si++
 		}
-		if si < len(spans) && spans[si].Start <= i && int(spans[si].Kind) < nKinds {
+		if si < len(spans) && spans[si].Start <= c.start && int(spans[si].Kind) < nKinds {
 			style = int(spans[si].Kind)
 		}
-		if i == cursor {
+		if c.start == cursor {
 			style = stCursor
 		}
 		if x < from && x+w > from {
-			// a wide rune cut by the left edge: blank its visible part
+			// a wide grapheme cut by the left edge: blank its visible part
 			seg.put(style, strings.Repeat(" ", x+w-from), x+w-from)
 		} else if x >= from {
 			if seg.filled+w > avail {
 				clipped = true
 				break
 			}
-			seg.put(style, string(r), w)
+			seg.put(style, string(line[c.start:c.end]), w)
 		}
 		x += w
 	}
@@ -218,7 +218,7 @@ func renderResult(b *strings.Builder, res calc.LineResult, resW int, isCursor bo
 	}
 	inner := max(0, resW-2)
 	text = truncateLeft(text, inner)
-	tw := runewidth.StringWidth(text)
+	tw := uniseg.StringWidth(text)
 	b.WriteString(fill.Render(strings.Repeat(" ", resW-1-tw)))
 	if text != "" {
 		b.WriteString(style.Render(text))
@@ -228,34 +228,40 @@ func renderResult(b *strings.Builder, res calc.LineResult, resW int, isCursor bo
 
 // truncateLeft shortens s to at most width columns by replacing its head with "…".
 func truncateLeft(s string, width int) string {
-	if runewidth.StringWidth(s) <= width {
+	w := uniseg.StringWidth(s)
+	if w <= width {
 		return s
 	}
 	if width <= 0 {
 		return ""
 	}
-	rs := []rune(s)
-	w, i := 0, len(rs)
-	for i > 0 {
-		rw := runewidth.RuneWidth(rs[i-1])
-		if w+rw > width-1 {
-			break
-		}
-		w += rw
-		i--
+	rest, state := s, -1
+	for w > width-1 {
+		var cw int
+		_, rest, cw, state = uniseg.FirstGraphemeClusterInString(rest, state)
+		w -= cw
 	}
-	return "…" + string(rs[i:])
+	return "…" + rest
 }
 
 // truncateRight shortens s to at most width columns by replacing its tail with "…".
 func truncateRight(s string, width int) string {
-	if runewidth.StringWidth(s) <= width {
+	if uniseg.StringWidth(s) <= width {
 		return s
 	}
 	if width <= 0 {
 		return ""
 	}
-	return runewidth.Truncate(s, width, "…")
+	rest, state, w := s, -1, 0
+	for {
+		var cw int
+		_, next, cw, nextState := uniseg.FirstGraphemeClusterInString(rest, state)
+		if w+cw > width-1 {
+			break
+		}
+		rest, state, w = next, nextState, w+cw
+	}
+	return s[:len(s)-len(rest)] + "…"
 }
 
 // hint is a key hint in the status row; when space runs out, higher ranks go first.
@@ -273,7 +279,7 @@ func fitHints(hints []hint, width int) string {
 				parts = append(parts, h.text)
 			}
 		}
-		if s := strings.Join(parts, "  "); runewidth.StringWidth(s) <= width {
+		if s := strings.Join(parts, "  "); uniseg.StringWidth(s) <= width {
 			return s
 		}
 	}
@@ -283,10 +289,10 @@ func fitHints(hints []hint, width int) string {
 // renderStatus draws the status row: left text, then right-aligned hints that still fit.
 func renderStatus(b *strings.Builder, left string, hints []hint, width int, th *theme) {
 	left = truncateRight(" "+left, width)
-	lw := runewidth.StringWidth(left)
+	lw := uniseg.StringWidth(left)
 	line := left
 	if h := fitHints(hints, width-lw-2); h != "" {
-		line += strings.Repeat(" ", width-lw-runewidth.StringWidth(h)-1) + h + " "
+		line += strings.Repeat(" ", width-lw-uniseg.StringWidth(h)-1) + h + " "
 	} else {
 		line += strings.Repeat(" ", width-lw)
 	}

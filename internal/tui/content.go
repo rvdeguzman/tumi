@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/mattn/go-runewidth"
+	"github.com/rivo/uniseg"
 
 	"tumi/internal/calc"
 )
@@ -117,16 +117,16 @@ func helpLines(results []calc.LineResult, width int, th *theme) []string {
 	exprW := 0
 	for _, s := range helpSections {
 		for _, ex := range s.examples {
-			exprW = max(exprW, runewidth.StringWidth(ex))
+			exprW = max(exprW, uniseg.StringWidth(ex))
 		}
 	}
 	for _, k := range helpKeys {
-		exprW = max(exprW, runewidth.StringWidth(k[0]))
+		exprW = max(exprW, uniseg.StringWidth(k[0]))
 	}
 
 	row := func(left, right string, accent bool) string {
-		head := "  " + runewidth.FillRight(left, exprW) + "  "
-		if !accent || right == "" || runewidth.StringWidth(head+right) > width {
+		head := "  " + left + strings.Repeat(" ", max(0, exprW-uniseg.StringWidth(left))) + "  "
+		if !accent || right == "" || uniseg.StringWidth(head+right) > width {
 			return truncateRight(head+right, width)
 		}
 		return head + th.helpResult.Render(right)

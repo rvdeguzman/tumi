@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mattn/go-runewidth"
+	"github.com/charmbracelet/lipgloss"
 
 	"tumi/internal/calc"
 )
@@ -17,13 +17,20 @@ func res(text string) calc.LineResult { return calc.LineResult{Text: text} }
 
 func renderRows(t *testing.T, ed *Editor, results []calc.LineResult, width, height int) []string {
 	t.Helper()
+	return renderRowsTheme(t, ed, results, width, height, plainTheme())
+}
+
+// renderRowsTheme renders the editor rows and checks each is exactly width columns as lipgloss
+// (and so the terminal renderer) measures it.
+func renderRowsTheme(t *testing.T, ed *Editor, results []calc.LineResult, width, height int, th *theme) []string {
+	t.Helper()
 	lay := newLayout(width, height, results)
 	ed.Follow(lay.editH, lay.textW)
 	var b strings.Builder
-	renderEditor(&b, ed, results, lay, plainTheme())
+	renderEditor(&b, ed, results, lay, th)
 	rows := strings.Split(b.String(), "\n")
 	for i, r := range rows {
-		if w := runewidth.StringWidth(r); w != width {
+		if w := lipgloss.Width(r); w != width {
 			t.Fatalf("row %d %q is %d columns wide, want %d", i, r, w, width)
 		}
 	}
@@ -117,6 +124,36 @@ func TestRenderEditorWideRunes(t *testing.T) {
 	rows := renderRows(t, ed, results, 30, 3) // widths are asserted per row
 	if !strings.HasPrefix(rows[1], "日本日本日本日本… ") {
 		t.Errorf("wide non-cursor row = %q, want 8 wide runes, … and a pad column", rows[1])
+	}
+}
+
+func TestRenderEditorGraphemeClusters(t *testing.T) {
+	long := strings.Repeat(thumbs, 12) // 24 columns in an 18-column text area
+	ed := NewEditor(thumbs + thumbs + thumbs + "\n" + family + " x\n" + long)
+	results := []calc.LineResult{
+		res("3"),
+		{Text: "1", Spans: []calc.Span{{Start: 6, End: 7, Kind: calc.TokVariable}}}, // the x
+		res(""),
+	}
+	th := plainTheme()
+	th.row[calc.TokVariable] = lipgloss.NewStyle().Transform(strings.ToUpper)
+
+	rows := renderRowsTheme(t, ed, results, 30, 4, th) // widths are asserted per row
+	if want := thumbs + thumbs + thumbs + strings.Repeat(" ", 12); !strings.HasPrefix(rows[0], want) {
+		t.Errorf("cursor row = %q, want prefix %q", rows[0], want)
+	}
+	if want := family + " X "; !strings.HasPrefix(rows[1], want) {
+		t.Errorf("highlighted row = %q, want prefix %q", rows[1], want)
+	}
+	if want := strings.Repeat(thumbs, 8) + "… "; !strings.HasPrefix(rows[2], want) {
+		t.Errorf("clipped row = %q, want prefix %q", rows[2], want)
+	}
+
+	ed.DocEnd()
+	rows = renderRowsTheme(t, ed, results, 30, 4, th)
+	// Scrolled by 7 columns: the thumb under the left edge is blanked, the rest stay whole.
+	if want := " " + strings.Repeat(thumbs, 8) + " "; !strings.HasPrefix(rows[2], want) {
+		t.Errorf("scrolled cursor row = %q, want prefix %q", rows[2], want)
 	}
 }
 

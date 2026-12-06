@@ -1,12 +1,14 @@
 package tui
 
 import (
+	"iter"
 	"slices"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
-	"github.com/mattn/go-runewidth"
+	"github.com/rivo/uniseg"
 )
 
 // Editor is a line buffer with a cursor, a viewport and undo history.
@@ -15,7 +17,7 @@ import (
 // line they change. Undo snapshots therefore copy only the outer slice and share the rest.
 type Editor struct {
 	lines    [][]rune
-	row, col int // col is a rune index into lines[row], 0..len
+	row, col int // col is a rune index into lines[row], 0..len, always on a grapheme boundary
 	want     int // preferred display column for vertical moves; -1 when unset
 	top      int // first visible row
 	left     int // first visible display column of the cursor line
@@ -103,7 +105,7 @@ func (e *Editor) Strings() []string {
 // Text returns the buffer joined with '\n'.
 func (e *Editor) Text() string { return strings.Join(e.Strings(), "\n") }
 
-// Cursor returns the cursor row and rune column.
+// Cursor returns the cursor row and rune column; the column is always a grapheme boundary.
 func (e *Editor) Cursor() (row, col int) { return e.row, e.col }
 
 // Top returns the first visible row.
@@ -177,7 +179,7 @@ func (e *Editor) insert(text []rune) {
 	last := len(parts) - 1
 	if last == 0 {
 		e.lines[e.row] = concat(head, text, tail)
-		e.col += len(text)
+		e.col = snapCol(e.lines[e.row], e.col+len(text))
 		return
 	}
 	repl := make([][]rune, len(parts))
@@ -186,15 +188,15 @@ func (e *Editor) insert(text []rune) {
 	repl[last] = concat(parts[last], tail)
 	e.lines = slices.Replace(e.lines, e.row, e.row+1, repl...)
 	e.row += last
-	e.col = len(parts[last])
+	e.col = snapCol(e.lines[e.row], len(parts[last]))
 }
 
-// Backspace deletes the rune before the cursor, joining lines at column 0.
+// Backspace deletes the grapheme before the cursor, joining lines at column 0.
 func (e *Editor) Backspace() {
 	switch {
 	case e.col > 0:
 		e.begin(groupDelete)
-		e.cut(e.col-1, e.col)
+		e.cut(prevBoundary(e.lines[e.row], e.col), e.col)
 	case e.row > 0:
 		e.begin(groupNone)
 		e.row--
@@ -203,12 +205,12 @@ func (e *Editor) Backspace() {
 	}
 }
 
-// Delete deletes the rune under the cursor, joining lines at end of line.
+// Delete deletes the grapheme under the cursor, joining lines at end of line.
 func (e *Editor) Delete() {
 	switch {
 	case e.col < len(e.lines[e.row]):
 		e.begin(groupDelete)
-		e.cut(e.col, e.col+1)
+		e.cut(e.col, nextBoundary(e.lines[e.row], e.col))
 	case e.row < len(e.lines)-1:
 		e.begin(groupNone)
 		e.joinNext()
@@ -258,17 +260,19 @@ func (e *Editor) KillToBOL() {
 	e.cut(0, e.col)
 }
 
-// cut removes runes [a, b) of the cursor line and puts the cursor at a.
+// cut removes runes [a, b) of the cursor line and puts the cursor at a, or past the grapheme
+// the removal merged a into.
 func (e *Editor) cut(a, b int) {
 	line := e.lines[e.row]
 	e.lines[e.row] = concat(line[:a], line[b:])
-	e.col = a
+	e.col = snapCol(e.lines[e.row], a)
 }
 
 // joinNext appends the next line to the cursor line.
 func (e *Editor) joinNext() {
 	e.lines[e.row] = concat(e.lines[e.row], e.lines[e.row+1])
 	e.lines = slices.Delete(e.lines, e.row+1, e.row+2)
+	e.col = snapCol(e.lines[e.row], e.col)
 }
 
 func concat(parts ...[]rune) []rune {
@@ -311,10 +315,10 @@ func (e *Editor) moved() {
 	e.want = -1
 }
 
-// Left moves one rune left, wrapping to the previous line end.
+// Left moves one grapheme left, wrapping to the previous line end.
 func (e *Editor) Left() {
 	if e.col > 0 {
-		e.col--
+		e.col = prevBoundary(e.lines[e.row], e.col)
 	} else if e.row > 0 {
 		e.row--
 		e.col = len(e.lines[e.row])
@@ -322,10 +326,10 @@ func (e *Editor) Left() {
 	e.moved()
 }
 
-// Right moves one rune right, wrapping to the next line start.
+// Right moves one grapheme right, wrapping to the next line start.
 func (e *Editor) Right() {
 	if e.col < len(e.lines[e.row]) {
-		e.col++
+		e.col = nextBoundary(e.lines[e.row], e.col)
 	} else if e.row < len(e.lines)-1 {
 		e.row++
 		e.col = 0
@@ -432,7 +436,10 @@ func (e *Editor) Follow(height, width int) {
 	x := displayWidth(line[:e.col])
 	cw := 1
 	if e.col < len(line) {
-		cw = max(1, runewidth.RuneWidth(line[e.col]))
+		for c := range clusters(line[e.col:]) {
+			cw = max(1, c.width)
+			break
+		}
 	}
 	if displayWidth(line)+1 <= width {
 		e.left = 0
@@ -444,45 +451,117 @@ func (e *Editor) Follow(height, width int) {
 
 // ---- helpers ----
 
+// cluster is one grapheme cluster of a line: runes [start, end), occupying width display
+// columns as lipgloss measures them.
+type cluster struct{ start, end, width int }
+
+// clusters yields the grapheme clusters of line in order.
+func clusters(line []rune) iter.Seq[cluster] {
+	return func(yield func(cluster) bool) {
+		s, state, start := string(line), -1, 0
+		for s != "" {
+			var c string
+			var w int
+			c, s, w, state = uniseg.FirstGraphemeClusterInString(s, state)
+			end := start + utf8.RuneCountInString(c)
+			if !yield(cluster{start, end, w}) {
+				return
+			}
+			start = end
+		}
+	}
+}
+
+// prevBoundary returns the start of the grapheme that ends at or contains col (0 at col 0).
+func prevBoundary(line []rune, col int) int {
+	for c := range clusters(line) {
+		if c.end >= col {
+			return c.start
+		}
+	}
+	return len(line)
+}
+
+// nextBoundary returns the end of the grapheme that starts at or contains col.
+func nextBoundary(line []rune, col int) int {
+	for c := range clusters(line) {
+		if c.end > col {
+			return c.end
+		}
+	}
+	return len(line)
+}
+
+// snapCol returns col when it is a grapheme boundary, else the end of the grapheme holding it.
+func snapCol(line []rune, col int) int {
+	for c := range clusters(line) {
+		if c.start >= col {
+			return c.start
+		}
+		if c.end > col {
+			return c.end
+		}
+	}
+	return len(line)
+}
+
 func isWordRune(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
 
-// wordLeft returns the start of the word before col.
+// isWord reports whether a grapheme belongs to a word, judged by its first rune.
+func isWord(line []rune, c cluster) bool { return isWordRune(line[c.start]) }
+
+// wordLeft returns the start of the last word that begins before col (0 when there is none).
 func wordLeft(line []rune, col int) int {
-	for col > 0 && !isWordRune(line[col-1]) {
-		col--
+	start, runStart, prevWord := 0, 0, false
+	for c := range clusters(line) {
+		if c.end > col {
+			break
+		}
+		w := isWord(line, c)
+		if w && !prevWord {
+			runStart = c.start
+		}
+		if w {
+			start = runStart
+		}
+		prevWord = w
 	}
-	for col > 0 && isWordRune(line[col-1]) {
-		col--
-	}
-	return col
+	return start
 }
 
-// wordRight returns the end of the word after col.
+// wordRight returns the end of the first word that ends after col (len(line) when there is none).
 func wordRight(line []rune, col int) int {
-	for col < len(line) && !isWordRune(line[col]) {
-		col++
+	end, seen := len(line), false
+	for c := range clusters(line) {
+		if c.start < col {
+			continue
+		}
+		if isWord(line, c) {
+			end, seen = c.end, true
+		} else if seen {
+			break
+		}
 	}
-	for col < len(line) && isWordRune(line[col]) {
-		col++
-	}
-	return col
+	return end
 }
 
+// displayWidth returns the columns rs occupies, measured per grapheme like lipgloss.
 func displayWidth(rs []rune) int {
 	w := 0
-	for _, r := range rs {
-		w += runewidth.RuneWidth(r)
+	for c := range clusters(rs) {
+		w += c.width
 	}
 	return w
 }
 
-// colAt returns the rune index whose cell covers display column x (len(line) past the end).
+// colAt returns the start of the grapheme whose cells cover display column x (len(line) past
+// the end).
 func colAt(line []rune, x int) int {
 	w := 0
-	for i, r := range line {
-		w += runewidth.RuneWidth(r)
+	for c := range clusters(line) {
+		w += c.width
 		if w > x {
-			return i
+			return c.start
 		}
 	}
 	return len(line)

@@ -211,6 +211,72 @@ func TestEditorFollowWideRunes(t *testing.T) {
 	}
 }
 
+const (
+	thumbs = "👍🏽"       // 2 runes, 2 columns
+	family = "👨‍👩‍👧" // 5 runes, 2 columns
+)
+
+func TestEditorMovesAndDeletesWholeGraphemes(t *testing.T) {
+	e, _ := newTestEditor("a" + thumbs + "b" + family + "c")
+	var cols []int
+	for range 6 {
+		e.Right()
+		_, c := e.Cursor()
+		cols = append(cols, c)
+	}
+	if want := []int{1, 3, 4, 9, 10, 10}; !slices.Equal(cols, want) {
+		t.Fatalf("right stops = %v, want %v", cols, want)
+	}
+	e.Left()
+	e.Backspace() // the whole family, not its last member
+	assertDoc(t, e, []string{"a" + thumbs + "bc"}, 0, 4)
+	e.Left()
+	e.Left()
+	e.Delete() // the thumb with its skin tone
+	assertDoc(t, e, []string{"abc"}, 0, 1)
+
+	e, _ = newTestEditor("cafe\u0301 x") // decomposed é: the accent belongs to the word
+	e.WordRight()
+	assertDoc(t, e, []string{"cafe\u0301 x"}, 0, 5)
+	e.Left()
+	assertDoc(t, e, []string{"cafe\u0301 x"}, 0, 3)
+}
+
+func TestEditorCursorNeverSplitsAMergedGrapheme(t *testing.T) {
+	// Deleting the x joins two regional indicators into one flag; the cursor goes past it.
+	e, _ := newTestEditor("🇺x🇸")
+	e.Right()
+	e.Delete()
+	assertDoc(t, e, []string{"🇺🇸"}, 0, 2)
+
+	// Joining a line that starts with a combining accent merges it into the previous letter.
+	e, _ = newTestEditor("e\n\u0301!")
+	e.End()
+	e.Delete()
+	assertDoc(t, e, []string{"e\u0301!"}, 0, 2)
+}
+
+func TestEditorColumnsFollowGraphemeWidths(t *testing.T) {
+	e, _ := newTestEditor("abcdef\n" + thumbs + thumbs + family + "x")
+	e.Right()
+	e.Right()
+	e.Right()
+	e.Down() // display column 3 is the second cell of the second thumb
+	assertDoc(t, e, []string{"abcdef", thumbs + thumbs + family + "x"}, 1, 2)
+	e.ClickAt(1, 5) // second cell of the family
+	if _, c := e.Cursor(); c != 4 {
+		t.Fatalf("click col = %d, want 4", c)
+	}
+	e.ClickAt(1, 6)
+	if _, c := e.Cursor(); c != 9 {
+		t.Fatalf("click col = %d, want 9 (the x)", c)
+	}
+	e.Follow(1, 4) // the cursor on the x (column 6) needs a 4-column window starting at 3
+	if got := e.HScroll(); got != 3 {
+		t.Fatalf("left = %d, want 3", got)
+	}
+}
+
 func TestEditorFollowVertical(t *testing.T) {
 	text := ""
 	for i := range 100 {
