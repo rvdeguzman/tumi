@@ -68,14 +68,14 @@ type model struct {
 }
 
 // Run opens path in the full-screen editor. A missing file starts with seed and is created on
-// the first save.
+// the first save; with no seed it starts empty and unmodified.
 func Run(path, seed string) error {
 	text, exists, err := loadDoc(path)
 	if err != nil {
 		return err
 	}
 	saved := 0
-	if !exists {
+	if !exists && seed != "" {
 		text, saved = seed, -1
 	}
 	r, stale := rates.Cached()

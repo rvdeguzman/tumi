@@ -9,7 +9,7 @@ import (
 	"tumi/internal/calc"
 )
 
-// Tour seeds the scratch file on first run.
+// Tour is the document tumi --demo opens.
 const Tour = `# Welcome to tumi
 // Type anywhere: every line is calculated as you type. F1 shows the cheat sheet.
 

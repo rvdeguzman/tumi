@@ -23,6 +23,7 @@ const usage = `tumi - a calculator notepad that answers every line as you type
 
 Usage:
   tumi                  open the scratch document ($TUMI_FILE or the user config dir)
+  tumi --demo           open a throwaway tour of every feature
   tumi FILE             open FILE (an existing file, or a new *.tumi, *.numi, *.txt)
   tumi EXPR...          evaluate EXPR and print the result
   tumi -e EXPR          evaluate EXPR; "\n" separates lines
@@ -49,7 +50,7 @@ func run(args []string) int {
 			if err != nil {
 				return fail(err)
 			}
-			return runTUI(path, tui.Tour)
+			return runTUI(path, "")
 		}
 		return evalStdin()
 	}
@@ -60,6 +61,8 @@ func run(args []string) int {
 	case "--version":
 		fmt.Println("tumi", version)
 		return 0
+	case "--demo":
+		return runDemo()
 	case "-e":
 		if len(args) < 2 {
 			fmt.Fprint(os.Stderr, usage)
@@ -78,6 +81,16 @@ func runTUI(path, seed string) int {
 		return fail(err)
 	}
 	return 0
+}
+
+// runDemo opens the tour in a temporary file, so trying it never touches the scratch document.
+func runDemo() int {
+	dir, err := os.MkdirTemp("", "tumi-demo")
+	if err != nil {
+		return fail(err)
+	}
+	defer os.RemoveAll(dir)
+	return runTUI(filepath.Join(dir, "demo.tumi"), tui.Tour)
 }
 
 func fail(err error) int {
