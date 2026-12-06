@@ -1,0 +1,104 @@
+package calc
+
+import (
+	"errors"
+	"math"
+	"time"
+)
+
+func clockToday(now time.Time, h, m, s int) Value {
+	y, mo, d := now.Date()
+	return timeValue(time.Date(y, mo, d, h, m, s, 0, now.Location()), Clock)
+}
+
+func dayOf(t time.Time, offset int) Value {
+	y, m, d := t.Date()
+	return timeValue(time.Date(y, m, d+offset, 0, 0, 0, 0, t.Location()), Date)
+}
+
+// addTime handles + and − when a time is involved: time ± duration, duration + time,
+// and time − time.
+func addTime(a, b Value, sign float64) (Value, error) {
+	if a.Kind == KindTime && b.Kind == KindTime {
+		if sign > 0 {
+			return Value{}, errors.New("can't add two times")
+		}
+		return timeDiff(a, b), nil
+	}
+	if a.Kind != KindTime {
+		if sign < 0 {
+			return Value{}, errors.New("can't subtract a time from a number")
+		}
+		a, b = b, a
+	}
+	if b.Unit.dim() != dTime {
+		return Value{}, errors.New("add a duration such as 3 days to a time")
+	}
+	t := a.Time
+	x := sign * b.Num
+	if len(b.Unit) == 1 && b.Unit[0].Pow == 1 {
+		if months, ok := calendarMonths[b.Unit[0].U.Sym]; ok {
+			if m := x * float64(months); m == math.Trunc(m) {
+				a.Time = t.AddDate(0, int(m), 0)
+				return a, nil
+			}
+		}
+	}
+	f, _ := b.Unit.factor()
+	secs := x * f
+	if days := secs / day; days == math.Trunc(days) {
+		a.Time = t.AddDate(0, 0, int(days)) // keeps the wall clock across DST changes
+		return a, nil
+	}
+	a.Time = t.Add(time.Duration(math.Round(secs * 1e9)))
+	if a.TimeKind == Date {
+		a.TimeKind = DateTime
+	}
+	return a, nil
+}
+
+// timeDiff is a − b: whole calendar days between dates, hours between clock times,
+// fractional days otherwise.
+func timeDiff(a, b Value) Value {
+	switch {
+	case a.TimeKind == Date && b.TimeKind == Date:
+		ay, am, ad := a.Time.Date()
+		by, bm, bd := b.Time.Date()
+		days := time.Date(ay, am, ad, 0, 0, 0, 0, time.UTC).Sub(time.Date(by, bm, bd, 0, 0, 0, 0, time.UTC)).Hours() / 24
+		return quantity(math.Round(days), Unit{{units.sym["d"], 1}})
+	case a.TimeKind == Clock && b.TimeKind == Clock:
+		return quantity(a.Time.Sub(b.Time).Hours(), Unit{{units.sym["h"], 1}})
+	}
+	return quantity(a.Time.Sub(b.Time).Hours()/24, Unit{{units.sym["d"], 1}})
+}
+
+// inZone shows the same instant in loc.
+func inZone(v Value, loc *time.Location) (Value, error) {
+	if v.Kind != KindTime {
+		return Value{}, errors.New("only times convert to a timezone")
+	}
+	v.Time = v.Time.In(loc)
+	if v.TimeKind == Date {
+		v.TimeKind = DateTime
+	}
+	return v, nil
+}
+
+// atZone keeps the wall clock of v but places it in loc: 3pm PST.
+func atZone(v Value, loc *time.Location) Value {
+	t := v.Time
+	v.Time = time.Date(t.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), loc)
+	return v
+}
+
+func toUnix(v Value) (Value, error) {
+	if v.Kind != KindTime {
+		return Value{}, errors.New("only times convert to unix time")
+	}
+	return number(float64(v.Time.UnixNano()) / 1e9), nil
+}
+
+func fromUnix(x float64, loc *time.Location) Value {
+	sec, frac := math.Modf(x)
+	return timeValue(time.Unix(int64(sec), int64(frac*1e9)).In(loc), DateTime)
+}

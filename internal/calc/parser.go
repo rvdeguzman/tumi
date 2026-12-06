@@ -1,0 +1,578 @@
+package calc
+
+import (
+	"math"
+	"time"
+)
+
+// parseError aborts a parse; pos is the index of the offending token (len(toks) at end).
+type parseError struct{ pos int }
+
+// parser is a recursive-descent parser that evaluates as it goes. Grammar errors unwind
+// with a parseError panic; evaluation errors are kept in err (first wins) and parsing
+// continues, so the caller can tell "not an expression" from "expression that failed".
+type parser struct {
+	env  *env
+	toks []*token
+	pos  int
+	err  error
+}
+
+func (p *parser) run() (v Value, ok bool, failPos int) {
+	defer func() {
+		if r := recover(); r != nil {
+			pe, isParse := r.(parseError)
+			if !isParse {
+				panic(r)
+			}
+			ok, failPos = false, pe.pos
+		}
+	}()
+	if len(p.toks) == 0 {
+		p.fail()
+	}
+	v = p.conv()
+	if p.pos < len(p.toks) {
+		p.fail()
+	}
+	return v, true, 0
+}
+
+func (p *parser) fail() { panic(parseError{p.pos}) }
+
+func (p *parser) peekAt(k int) *token {
+	if i := p.pos + k; i < len(p.toks) {
+		return p.toks[i]
+	}
+	return eof
+}
+
+func (p *parser) peek() *token { return p.peekAt(0) }
+
+// take consumes the next token and records how to highlight it.
+func (p *parser) take(hl TokenKind) *token {
+	t := p.peek()
+	if t == eof {
+		p.fail()
+	}
+	t.hl = hl
+	p.pos++
+	return t
+}
+
+func (p *parser) expect(op string) {
+	if !isOp(p.peek(), op) {
+		p.fail()
+	}
+	p.take(TokOperator)
+}
+
+// check records an evaluation error and returns v.
+func (p *parser) check(v Value, err error) Value {
+	if err != nil && p.err == nil {
+		p.err = err
+	}
+	return v
+}
+
+// conv: expr { (in|into|to|as|->) target }
+func (p *parser) conv() Value {
+	v := p.bitor()
+	for {
+		t := p.peek()
+		if !(t.kind == tWord && convWords[t.low]) && !isOp(t, "->") {
+			return v
+		}
+		p.take(TokKeyword)
+		if t.low == "as" {
+			if word, ok := p.asPercentPhrase(); ok {
+				v = p.check(asPercent(word, v, p.bitor()))
+				continue
+			}
+		}
+		v = p.target(v)
+	}
+}
+
+// asPercentPhrase matches the "a % of" / "% on" … tail of "X as a % of Y".
+func (p *parser) asPercentPhrase() (string, bool) {
+	k := 0
+	if isWord(p.peekAt(k), "a") {
+		k++
+	}
+	w := p.peekAt(k + 1)
+	if !isOp(p.peekAt(k), "%") || w.kind != tWord || percentWords[w.low] == nil {
+		return "", false
+	}
+	if k == 1 {
+		p.take(TokKeyword)
+	}
+	p.take(TokOperator)
+	p.take(TokOperator)
+	return w.low, true
+}
+
+func (p *parser) target(v Value) Value {
+	t := p.peek()
+	if isOp(t, "%") {
+		p.take(TokOperator)
+		if v.Kind == KindTime {
+			return p.check(Value{}, errTimeOp)
+		}
+		v.Percent = true
+		return v
+	}
+	if t.kind != tWord {
+		p.fail()
+	}
+	if f, ok := formatWords[t.low]; ok {
+		p.take(TokKeyword)
+		return p.check(withFormat(v, f))
+	}
+	if t.low == "unix" || t.low == "timestamp" {
+		p.take(TokKeyword)
+		return p.check(toUnix(v))
+	}
+	if v.Kind == KindTime {
+		if loc, ok := lookupZone(t); ok {
+			p.take(TokUnit)
+			return p.check(inZone(v, loc))
+		}
+	}
+	if u, ok := p.unitExpr(); ok {
+		return p.check(convertTo(v, u))
+	}
+	if loc, ok := lookupZone(t); ok {
+		p.take(TokUnit)
+		return p.check(inZone(v, loc))
+	}
+	p.fail()
+	return v
+}
+
+// bitor: bitand { (| | xor) bitand }
+func (p *parser) bitor() Value {
+	v := p.bitand()
+	for t := p.peek(); isOp(t, "|") || isWord(t, "xor"); t = p.peek() {
+		p.take(TokOperator)
+		op := t.text
+		if t.kind == tWord {
+			op = "xor"
+		}
+		v = p.check(bitwise(op, v, p.bitand()))
+	}
+	return v
+}
+
+// bitand: shift { & shift }
+func (p *parser) bitand() Value {
+	v := p.shift()
+	for isOp(p.peek(), "&") {
+		p.take(TokOperator)
+		v = p.check(bitwise("&", v, p.shift()))
+	}
+	return v
+}
+
+// shift: additive { (<< | >>) additive }
+func (p *parser) shift() Value {
+	v := p.additive()
+	for t := p.peek(); isOp(t, "<<") || isOp(t, ">>"); t = p.peek() {
+		p.take(TokOperator)
+		v = p.check(bitwise(t.text, v, p.additive()))
+	}
+	return v
+}
+
+func addSign(t *token) float64 {
+	switch {
+	case isOp(t, "+"):
+		return 1
+	case isOp(t, "-"):
+		return -1
+	case t.kind == tWord:
+		return addWords[t.low]
+	}
+	return 0
+}
+
+// additive: term { (+ | - | plus | and | with | minus | without) term }
+func (p *parser) additive() Value {
+	v := p.term()
+	for sign := addSign(p.peek()); sign != 0; sign = addSign(p.peek()) {
+		p.take(TokOperator)
+		v = p.check(add(v, p.term(), sign))
+	}
+	return v
+}
+
+func mulOp(t *token) string {
+	switch {
+	case isOp(t, "*"), isOp(t, "/"), isOp(t, "%"):
+		return t.text
+	case t.kind == tWord:
+		return mulWords[t.low]
+	}
+	return ""
+}
+
+// term: unary { (* | / | mod | % | times | …) unary | p% (of|on|off) [what is] unary | implicit }
+func (p *parser) term() Value {
+	v := p.unary()
+	for {
+		t := p.peek()
+		if v.Percent && t.kind == tWord && percentWords[t.low] != nil {
+			p.take(TokOperator)
+			what := isWord(p.peek(), "what") && isWord(p.peekAt(1), "is")
+			if what {
+				p.take(TokKeyword)
+				p.take(TokKeyword)
+			}
+			v = p.check(percentOf(t.low, v, p.unary(), what))
+			continue
+		}
+		switch mulOp(t) {
+		case "*":
+			p.take(TokOperator)
+			v = p.check(mul(v, p.unary()))
+		case "/":
+			p.take(TokOperator)
+			v = p.check(div(v, p.unary()))
+		case "%":
+			p.take(TokOperator)
+			v = p.check(mod(v, p.unary()))
+		default:
+			if !p.implicitMul() {
+				return v
+			}
+			v = p.check(mul(v, p.power()))
+		}
+	}
+}
+
+// implicitMul: a number or ) directly followed by (, a constant, a variable or a function.
+func (p *parser) implicitMul() bool {
+	if p.pos == 0 {
+		return false
+	}
+	prev, t := p.toks[p.pos-1], p.peek()
+	if prev.kind != tNum && !isOp(prev, ")") {
+		return false
+	}
+	if isOp(t, "(") {
+		return true
+	}
+	if t.kind != tWord {
+		return false
+	}
+	_, isConst := constants[t.text]
+	_, isFn := functions[t.low]
+	return isConst || p.env.isVar(t.text) || isFn
+}
+
+// unary: (- | + | ~) unary | power
+func (p *parser) unary() Value {
+	t := p.peek()
+	switch {
+	case isOp(t, "-"):
+		p.take(TokOperator)
+		return p.check(negate(p.unary()))
+	case isOp(t, "+"):
+		p.take(TokOperator)
+		return p.unary()
+	case isOp(t, "~"):
+		p.take(TokOperator)
+		return p.check(bitNot(p.unary()))
+	}
+	return p.power()
+}
+
+// power: postfix [ (^ | **) unary ], right-associative and tighter than unary minus.
+func (p *parser) power() Value {
+	v := p.postfix()
+	if t := p.peek(); isOp(t, "^") || isOp(t, "**") {
+		p.take(TokOperator)
+		return p.check(power(v, p.unary()))
+	}
+	return v
+}
+
+// postfix: primary { ! | % | ² | ³ | zone | scale | unit }
+func (p *parser) postfix() Value {
+	v := p.primary()
+	for {
+		t := p.peek()
+		switch {
+		case isOp(t, "!"):
+			p.take(TokOperator)
+			v = p.check(factorial(v))
+		case isOp(t, "%") && !p.operandAt(1):
+			p.take(TokOperator)
+			if v.Kind == KindTime {
+				v = p.check(Value{}, errTimeOp)
+			}
+			v.Percent = true
+			v.Num /= 100
+		case isOp(t, "²"), isOp(t, "³"):
+			p.take(TokOperator)
+			v = p.check(power(v, number(map[string]float64{"²": 2, "³": 3}[t.text])))
+		case v.Kind == KindTime && v.TimeKind == Clock && t.kind == tWord:
+			loc, ok := lookupZone(t)
+			if !ok {
+				return v
+			}
+			p.take(TokUnit)
+			v = atZone(v, loc)
+		case v.Kind == KindNumber && len(v.Unit) == 0 && !v.Percent && t.kind == tWord:
+			if f, ok := scaleOf(t); ok {
+				p.take(TokUnit)
+				v.Num *= f
+				continue
+			}
+			if _, isFn := functions[t.low]; isFn && isOp(p.peekAt(1), "(") {
+				return v
+			}
+			u, ok := p.unitExpr()
+			if !ok {
+				return v
+			}
+			v.Unit = u
+		default:
+			return v
+		}
+	}
+}
+
+func scaleOf(t *token) (float64, bool) {
+	if f, ok := scaleExact[t.text]; ok {
+		return f, true
+	}
+	f, ok := scaleNames[t.low]
+	return f, ok
+}
+
+// operandAt reports whether the token k ahead can start an operand, which makes a
+// preceding % the modulo operator rather than a percent sign.
+func (p *parser) operandAt(k int) bool {
+	t := p.peekAt(k)
+	switch t.kind {
+	case tNum, tClock, tDate:
+		return true
+	case tOp:
+		return t.text == "("
+	case tWord:
+		_, isConst := constants[t.text]
+		_, isFn := functions[t.low]
+		_, isMoney := currencyExact[t.text]
+		return isConst || isFn || p.env.isVar(t.text) || isMoney && len([]rune(t.text)) == 1
+	}
+	return false
+}
+
+// unitExpr: unitTerm { (/ | per | *) unitTerm }, e.g. km/h, m/s^2, $ per hour.
+func (p *parser) unitExpr() (Unit, bool) {
+	u, ok := p.unitTerm()
+	if !ok {
+		return nil, false
+	}
+	return p.unitTail(u), true
+}
+
+func (p *parser) unitTail(u Unit) Unit {
+	for {
+		t := p.peek()
+		sign := 0
+		switch {
+		case isOp(t, "/"), isWord(t, "per"):
+			sign = -1
+		case isOp(t, "*"):
+			sign = 1
+		default:
+			return u
+		}
+		save := p.pos
+		p.pos++
+		// after a slash, a variable or a currency-prefixed amount ($1 / €1) is an operand
+		next := p.peek()
+		if next.kind == tWord && (p.env.isVar(next.text) || p.env.currency(next) != nil && p.peekAt(1).kind == tNum) {
+			p.pos = save
+			return u
+		}
+		w, ok := p.unitTerm()
+		if !ok {
+			p.pos = save
+			return u
+		}
+		t.hl = TokOperator
+		u = u.times(w, sign)
+	}
+}
+
+// unitTerm: unit word [ ² | ³ | (^|**) [-] integer ]
+func (p *parser) unitTerm() (Unit, bool) {
+	t := p.peek()
+	if t.kind != tWord || t.low == "in" && !p.inchAt(p.pos) {
+		return nil, false
+	}
+	u, ok := p.env.lookupUnit(t)
+	if !ok {
+		return nil, false
+	}
+	p.take(TokUnit)
+	switch next := p.peek(); {
+	case isOp(next, "²"):
+		p.take(TokOperator)
+		return u.pow(2), true
+	case isOp(next, "³"):
+		p.take(TokOperator)
+		return u.pow(3), true
+	case isOp(next, "^") || isOp(next, "**"):
+		k, neg := 1, 1.0
+		if isOp(p.peekAt(1), "-") {
+			k, neg = 2, -1
+		}
+		if e := p.peekAt(k); e.kind == tNum && e.num == math.Trunc(e.num) {
+			for range k + 1 {
+				p.take(TokOperator)
+			}
+			e.hl = TokNumber
+			return u.pow(int(neg * e.num)), true
+		}
+	}
+	return u, true
+}
+
+// inchAt decides whether "in" at index i is the inch unit: only when nothing follows, an
+// operator follows, or another conversion word follows (3 in in cm).
+func (p *parser) inchAt(i int) bool {
+	if i+1 >= len(p.toks) {
+		return true
+	}
+	t := p.toks[i+1]
+	switch t.kind {
+	case tOp:
+		return t.text != "("
+	case tWord:
+		return convWords[t.low] || keywords[t.low] == TokOperator
+	}
+	return false
+}
+
+// primary: number | time | ( expr ) | word
+func (p *parser) primary() Value {
+	t := p.peek()
+	now := p.env.now
+	switch t.kind {
+	case tNum:
+		p.take(TokNumber)
+		return number(t.num)
+	case tClock:
+		p.take(TokNumber)
+		return clockToday(now, t.ymd[0], t.ymd[1], t.ymd[2])
+	case tDate:
+		p.take(TokNumber)
+		return timeValue(time.Date(t.ymd[0], time.Month(t.ymd[1]), t.ymd[2], 0, 0, 0, 0, now.Location()), Date)
+	case tOp:
+		if t.text == "(" {
+			p.take(TokOperator)
+			v := p.conv()
+			p.expect(")")
+			return v
+		}
+	case tWord:
+		return p.word()
+	}
+	p.fail()
+	return Value{}
+}
+
+// refs are the keywords that evaluate to a value on their own.
+var refs = map[string]func(e *env) (Value, error){
+	"prev":      func(e *env) (Value, error) { return e.previous() },
+	"sum":       func(e *env) (Value, error) { return e.sum() },
+	"total":     func(e *env) (Value, error) { return e.sum() },
+	"avg":       func(e *env) (Value, error) { return e.avg() },
+	"average":   func(e *env) (Value, error) { return e.avg() },
+	"now":       func(e *env) (Value, error) { return timeValue(e.now, DateTime), nil },
+	"today":     func(e *env) (Value, error) { return dayOf(e.now, 0), nil },
+	"tomorrow":  func(e *env) (Value, error) { return dayOf(e.now, 1), nil },
+	"yesterday": func(e *env) (Value, error) { return dayOf(e.now, -1), nil },
+	"time":      func(e *env) (Value, error) { return timeValue(e.now, Clock), nil },
+}
+
+// word resolves a word in operand position. Order matters: currency prefix, variable,
+// function, constant, reference keyword, "<zone> time", then a bare unit (1 of it).
+func (p *parser) word() Value {
+	t := p.peek()
+	e := p.env
+	if cur := e.currency(t); cur != nil {
+		if next := p.peekAt(1); next.kind == tNum || isOp(next, "(") {
+			p.take(TokUnit)
+			v := p.primary()
+			for {
+				f, ok := scaleOf(p.peek())
+				if !ok {
+					break
+				}
+				p.take(TokUnit)
+				v.Num *= f
+			}
+			if v.Kind != KindNumber {
+				return p.check(Value{}, errTimeOp)
+			}
+			if len(v.Unit) > 0 {
+				return p.check(convertTo(v, Unit{{cur, 1}}))
+			}
+			v.Unit = p.unitTail(Unit{{cur, 1}})
+			return v
+		}
+	}
+	if v, ok := e.vars[t.text]; ok {
+		p.take(TokVariable)
+		return v
+	}
+	if fn, ok := functions[t.low]; ok {
+		_, isUnit := e.lookupUnit(t)
+		if !isUnit || isOp(p.peekAt(1), "(") {
+			p.take(TokFunction)
+			return p.call(t.low, fn)
+		}
+	}
+	if c, ok := constants[t.text]; ok {
+		p.take(TokConstant)
+		return number(c)
+	}
+	if ref, ok := refs[t.low]; ok {
+		p.take(TokKeyword)
+		return p.check(ref(e))
+	}
+	if loc, ok := lookupZone(t); ok && isWord(p.peekAt(1), "time") {
+		p.take(TokUnit)
+		p.take(TokKeyword)
+		return timeValue(e.now.In(loc), Clock)
+	}
+	if u, ok := p.unitExpr(); ok {
+		return quantity(1, u)
+	}
+	p.fail()
+	return Value{}
+}
+
+// call parses f(a, b, …) or the prefix form f x (sqrt 16).
+func (p *parser) call(name string, fn function) Value {
+	var args []Value
+	if isOp(p.peek(), "(") {
+		p.take(TokOperator)
+		if !isOp(p.peek(), ")") {
+			args = append(args, p.conv())
+			for isOp(p.peek(), ",") {
+				p.take(TokOperator)
+				args = append(args, p.conv())
+			}
+		}
+		p.expect(")")
+	} else {
+		args = []Value{p.unary()}
+	}
+	return p.check(fn.apply(p.env, name, args))
+}

@@ -55,5 +55,5 @@ func (e *Engine) SetRates(r Rates) { e.rates = r }
 // EvalDocument evaluates every line in order; variables, prev, sum and avg flow top to bottom.
 // now is the current instant; now.Location() is the user's local zone. len(result) == len(lines).
 func (e *Engine) EvalDocument(lines []string, now time.Time) []LineResult {
-	panic("calc: EvalDocument not implemented")
+	return evalDocument(e.rates, lines, now)
 }
