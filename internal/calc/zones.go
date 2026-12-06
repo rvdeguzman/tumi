@@ -2,7 +2,6 @@ package calc
 
 import (
 	"strings"
-	"sync"
 	"time"
 	_ "time/tzdata" // zone lookups must not depend on the host's zoneinfo
 )
@@ -77,10 +76,25 @@ func zonePhrases() []string {
 	return out
 }
 
-var (
-	zoneMu    sync.Mutex
-	zoneCache = map[string]*time.Location{}
-)
+// zoneLocs holds every zone the tables name, loaded once so lookups need no lock.
+var zoneLocs = loadZones()
+
+func loadZones() map[string]*time.Location {
+	locs := map[string]*time.Location{}
+	for _, table := range []map[string]string{zoneAbbrevs, zoneCities} {
+		for _, name := range table {
+			if _, done := locs[name]; done {
+				continue
+			}
+			loc, err := time.LoadLocation(name)
+			if err != nil {
+				panic(err) // tzdata is embedded, so only a misspelled table entry fails
+			}
+			locs[name] = loc
+		}
+	}
+	return locs
+}
 
 // lookupZone resolves a timezone abbreviation or city word.
 func lookupZone(t *token) (*time.Location, bool) {
@@ -91,15 +105,5 @@ func lookupZone(t *token) (*time.Location, bool) {
 	if !ok {
 		return nil, false
 	}
-	zoneMu.Lock()
-	defer zoneMu.Unlock()
-	if loc, ok := zoneCache[name]; ok {
-		return loc, true
-	}
-	loc, err := time.LoadLocation(name)
-	if err != nil {
-		return nil, false
-	}
-	zoneCache[name] = loc
-	return loc, true
+	return zoneLocs[name], true
 }
