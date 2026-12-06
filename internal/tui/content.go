@@ -1,0 +1,170 @@
+package tui
+
+import (
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
+
+	"tumi/internal/calc"
+)
+
+// Tour seeds the scratch file on first run.
+const Tour = `# Welcome to tumi
+// Type anywhere: every line is calculated as you type. F1 shows the cheat sheet.
+
+# Arithmetic
+2 + 3 * 4
+(1 + 2) ^ 3 / 9
+I paid $20 for lunch and $5 tip
+
+# Percentages
+20% of 150
+$80 + 15%
+10% off $50
+30 as a % of 120
+
+# Units
+5 km in miles
+100 °F in °C
+3 cups in ml
+10 km/h * 30 min
+
+# Currency
+$30 + €20
+100 EUR in GBP
+5,000 JPY to USD
+
+# Crypto
+0.5 BTC in USD
+2 ETH in EUR
+
+# Dates and time zones
+today + 3 weeks
+now in Tokyo
+3pm PST in Berlin
+fromunix(1700000000)
+
+# Variables and totals
+rent = $1,200
+utilities = $150
+groceries = $400
+sum
+prev * 12
+
+# Formats
+255 in hex
+0b1010 + 0xF
+1e6 in sci
+
+# Functions
+sqrt 144
+round(pi, 4)
+sin(30°)
+log(2, 1024)
+`
+
+// helpSection is one block of the F1 cheat sheet. Examples are evaluated live, in order,
+// as one document, so later examples may use earlier variables.
+type helpSection struct {
+	title    string
+	examples []string
+}
+
+var helpSections = []helpSection{
+	{"Arithmetic", []string{"2 + 3 * 4", "(1 + 2) ^ 3", "-2^2", "17 mod 5", "5!", "2pi", "1,000,000 / 3"}},
+	{"Words and prose", []string{"8 times 9", "100 divided by 4", "Rent 1200 + utilities 150", "I paid $20 for lunch and $5 tip"}},
+	{"Percentages", []string{"20% of 150", "$80 + 15%", "10% off $50", "5% on $200", "30 as a % of 120", "20% of what is 30"}},
+	{"Units", []string{"5 km in miles", "100 °F in °C", "3 cups in ml", "60 mph in km/h", "1 GiB in MB", "10 km/h * 30 min", "30 sq ft in m²"}},
+	{"Currency", []string{"$30 + €20", "100 EUR in GBP", "5,000 JPY to USD", "20 euros in dollars"}},
+	{"Crypto", []string{"0.5 BTC in USD", "1 ETH in EUR", "1000 DOGE in USD"}},
+	{"Dates and time zones", []string{"today + 3 weeks", "tomorrow - 1 month", "now in Tokyo", "London time", "3pm PST in Berlin", "fromunix(1700000000)", "now in unix"}},
+	{"Variables and totals", []string{"price = $40", "qty = 3", "price * qty", "prev + 10%", "sum", "avg"}},
+	{"Formats", []string{"255 in hex", "0b1010 + 0xF", "12 in binary", "1e6 in sci", "0x1F << 2"}},
+	{"Functions and constants", []string{"sqrt 144", "round(pi, 4)", "sin(30°)", "asin(1) in deg", "log(2, 1024)", "max(3, 7)", "gcd(12, 18)"}},
+	{"Notation", []string{"# Header line", "Rent: $1,200", "2 + 2 // comment", `"quoted text" 5 + 5`}},
+}
+
+// helpKeys documents key bindings. Redo has several bindings because bubbletea v1 cannot tell
+// ctrl+shift+z from ctrl+z (see model.handleKey).
+var helpKeys = [][2]string{
+	{"^S", "save now (autosaves after 0.5s)"},
+	{"^Y", "copy the current line's result"},
+	{"^Z / alt+z  ^]", "undo / redo"},
+	{"^R", "refresh exchange rates"},
+	{"alt+← →  alt+b f", "move by word"},
+	{"alt+⌫  ^W  alt+d", "delete word back / forward"},
+	{"^K  ^U", "delete to end / start of line"},
+	{"^A ^E  home end", "line start / end"},
+	{"pgup pgdn", "page"},
+	{"F1  ^_  esc", "toggle this help"},
+	{"^Q  ^C", "save and quit"},
+}
+
+// helpDoc is the document of all cheat sheet examples, one header line per section.
+func helpDoc() []string {
+	var doc []string
+	for _, s := range helpSections {
+		doc = append(doc, "# "+s.title)
+		doc = append(doc, s.examples...)
+	}
+	return doc
+}
+
+// helpLines lays out the cheat sheet body at most width columns wide; results holds the
+// evaluation of helpDoc().
+func helpLines(results []calc.LineResult, width int, th *theme) []string {
+	exprW := 0
+	for _, s := range helpSections {
+		for _, ex := range s.examples {
+			exprW = max(exprW, runewidth.StringWidth(ex))
+		}
+	}
+	for _, k := range helpKeys {
+		exprW = max(exprW, runewidth.StringWidth(k[0]))
+	}
+
+	row := func(left, right string, accent bool) string {
+		head := "  " + runewidth.FillRight(left, exprW) + "  "
+		if !accent || right == "" || runewidth.StringWidth(head+right) > width {
+			return truncateRight(head+right, width)
+		}
+		return head + th.helpResult.Render(right)
+	}
+	heading := func(s string) string { return th.helpHeading.Render(truncateRight(s, width)) }
+
+	lines := []string{heading("tumi cheat sheet · ↑↓ scroll · esc closes"), ""}
+	i := 0
+	for _, s := range helpSections {
+		lines = append(lines, heading(s.title))
+		i++ // the section's header line in helpDoc
+		for _, ex := range s.examples {
+			lines = append(lines, row(ex, results[i].Text, true))
+			i++
+		}
+		lines = append(lines, "")
+	}
+	lines = append(lines, heading("Keys"))
+	for _, k := range helpKeys {
+		lines = append(lines, row(k[0], k[1], false))
+	}
+	return lines
+}
+
+// helpBoxChrome is the number of columns the help box border and padding add.
+const helpBoxChrome = 4
+
+// helpVisible is how many cheat sheet lines fit in the document area.
+func helpVisible(lay layout) int { return max(0, lay.editH-2) }
+
+// renderHelp draws the cheat sheet box centred in the document area, starting at line top.
+func renderHelp(b *strings.Builder, lines []string, top int, lay layout, th *theme) {
+	visible := helpVisible(lay)
+	if visible == 0 || lay.width <= helpBoxChrome {
+		b.WriteString(strings.TrimSuffix(strings.Repeat(strings.Repeat(" ", lay.width)+"\n", lay.editH), "\n"))
+		return
+	}
+	top = clamp(top, 0, max(0, len(lines)-visible))
+	box := th.helpBox.Render(strings.Join(lines[top:min(len(lines), top+visible)], "\n"))
+	b.WriteString(lipgloss.Place(lay.width, lay.editH, lipgloss.Center, lipgloss.Center, box))
+}

@@ -1,0 +1,294 @@
+package tui
+
+import (
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
+
+	"tumi/internal/calc"
+)
+
+// Style slots of a row: one per calc.TokenKind, then unhighlighted text, then the cursor cell.
+const (
+	nKinds   = int(calc.TokText) + 1
+	stPlain  = nKinds
+	stCursor = nKinds + 1
+	nStyles  = nKinds + 2
+)
+
+type rowStyles [nStyles]lipgloss.Style
+
+// theme holds every style the view uses. The cursor row has its own copies with a background.
+type theme struct {
+	row, curRow          rowStyles
+	result, curResult    lipgloss.Style
+	warn                 lipgloss.Style // ⚠ on the cursor row when its line failed
+	status               lipgloss.Style
+	helpBox, helpHeading lipgloss.Style
+	helpResult           lipgloss.Style
+}
+
+func ac(light, dark string) lipgloss.AdaptiveColor {
+	return lipgloss.AdaptiveColor{Light: light, Dark: dark}
+}
+
+func defaultTheme() *theme {
+	cursorBg := ac("#EEF1F5", "#1F242C")
+	accent := ac("#1A7F37", "#56D364")
+	s := lipgloss.NewStyle
+	var row rowStyles
+	row[calc.TokNumber] = s().Foreground(ac("#1F2328", "#E6EDF3"))
+	row[calc.TokUnit] = s().Foreground(ac("#0969DA", "#79C0FF"))
+	row[calc.TokOperator] = s().Foreground(ac("#8250DF", "#D2A8FF"))
+	row[calc.TokKeyword] = s().Foreground(ac("#BC4C00", "#FFA657"))
+	row[calc.TokFunction] = s().Foreground(ac("#6639BA", "#BC8CFF"))
+	row[calc.TokVariable] = s().Foreground(ac("#116329", "#7EE787"))
+	row[calc.TokConstant] = s().Foreground(ac("#0550AE", "#A5D6FF"))
+	row[calc.TokComment] = s().Foreground(ac("#8C959F", "#6E7681")).Italic(true)
+	row[calc.TokHeader] = s().Foreground(ac("#1F2328", "#F0F6FC")).Bold(true)
+	row[calc.TokLabel] = s().Foreground(ac("#57606A", "#8B949E"))
+	row[calc.TokText] = s().Foreground(ac("#6E7781", "#7D8590"))
+	row[stPlain] = s()
+	row[stCursor] = s().Reverse(true)
+
+	var cur rowStyles
+	for i, st := range row {
+		cur[i] = st.Background(cursorBg)
+	}
+	cur[stCursor] = row[stCursor]
+
+	return &theme{
+		row:         row,
+		curRow:      cur,
+		result:      s().Foreground(accent),
+		curResult:   s().Foreground(ac("#0E5A26", "#7EE787")).Bold(true).Background(cursorBg),
+		warn:        s().Foreground(ac("#9A6700", "#D29922")).Faint(true).Background(cursorBg),
+		status:      s().Foreground(ac("#24292F", "#ADBAC7")).Background(ac("#E1E4E8", "#2D333B")),
+		helpBox:     s().Border(lipgloss.RoundedBorder()).BorderForeground(ac("#8C959F", "#545D68")).Padding(0, 1),
+		helpHeading: s().Bold(true).Foreground(ac("#0969DA", "#79C0FF")),
+		helpResult:  s().Foreground(accent),
+	}
+}
+
+// layout splits the terminal into a text area, a results column and a status row.
+type layout struct {
+	width, height int
+	textW, resW   int
+	editH         int // rows available to the document
+}
+
+// newLayout sizes the results column to min(widest result + 2, 45% of width), at least 12.
+func newLayout(width, height int, results []calc.LineResult) layout {
+	widest := 0
+	for _, r := range results {
+		w := runewidth.StringWidth(r.Text)
+		if r.Err != nil {
+			w = max(w, 1) // room for ⚠
+		}
+		widest = max(widest, w)
+	}
+	resW := max(12, min(widest+2, width*45/100))
+	resW = min(resW, max(0, width-1))
+	return layout{
+		width:  width,
+		height: height,
+		textW:  width - resW,
+		resW:   resW,
+		editH:  max(0, height-1),
+	}
+}
+
+// renderEditor draws the document rows: highlighted text left, result right-aligned.
+func renderEditor(b *strings.Builder, ed *Editor, results []calc.LineResult, lay layout, th *theme) {
+	lines := ed.Lines()
+	crow, ccol := ed.Cursor()
+	for y := range lay.editH {
+		if y > 0 {
+			b.WriteByte('\n')
+		}
+		i := ed.Top() + y
+		if i >= len(lines) {
+			b.WriteString(strings.Repeat(" ", lay.width))
+			continue
+		}
+		var res calc.LineResult
+		if i < len(results) {
+			res = results[i]
+		}
+		if i == crow {
+			renderText(b, lines[i], res.Spans, ed.HScroll(), lay.textW, ccol, &th.curRow)
+			renderResult(b, res, lay.resW, true, th)
+		} else {
+			renderText(b, lines[i], res.Spans, 0, lay.textW, -1, &th.row)
+			renderResult(b, res, lay.resW, false, th)
+		}
+	}
+}
+
+// segments batches consecutive runes of one style into a single Render call.
+type segments struct {
+	b      *strings.Builder
+	st     *rowStyles
+	cur    strings.Builder
+	style  int
+	filled int // display columns written
+}
+
+func (s *segments) put(style int, text string, width int) {
+	if style != s.style {
+		s.flush()
+		s.style = style
+	}
+	s.cur.WriteString(text)
+	s.filled += width
+}
+
+func (s *segments) flush() {
+	if s.cur.Len() > 0 {
+		s.b.WriteString(s.st[s.style].Render(s.cur.String()))
+		s.cur.Reset()
+	}
+}
+
+// renderText writes exactly width display columns of line starting at display column from.
+// cursor is the cursor's rune index, or -1 for a non-cursor line; a non-cursor line that does
+// not fit ends with "…".
+func renderText(b *strings.Builder, line []rune, spans []calc.Span, from, width, cursor int, st *rowStyles) {
+	if width <= 0 {
+		return
+	}
+	seg := segments{b: b, st: st, style: stPlain}
+	avail := width
+	ellipsis := cursor < 0 && displayWidth(line) > width
+	if ellipsis {
+		avail = width - 1
+	}
+	x, si := 0, 0
+	clipped := false
+	for i, r := range line {
+		w := runewidth.RuneWidth(r)
+		style := stPlain
+		for si < len(spans) && spans[si].End <= i {
+			si++
+		}
+		if si < len(spans) && spans[si].Start <= i && int(spans[si].Kind) < nKinds {
+			style = int(spans[si].Kind)
+		}
+		if i == cursor {
+			style = stCursor
+		}
+		if x < from && x+w > from {
+			// a wide rune cut by the left edge: blank its visible part
+			seg.put(style, strings.Repeat(" ", x+w-from), x+w-from)
+		} else if x >= from {
+			if seg.filled+w > avail {
+				clipped = true
+				break
+			}
+			seg.put(style, string(r), w)
+		}
+		x += w
+	}
+	if !clipped && cursor == len(line) && seg.filled < width {
+		seg.put(stCursor, " ", 1)
+	}
+	if ellipsis {
+		seg.put(stPlain, "…", 1)
+	}
+	if seg.filled < width {
+		seg.put(stPlain, strings.Repeat(" ", width-seg.filled), width-seg.filled)
+	}
+	seg.flush()
+}
+
+// renderResult writes the results column: one gap column, the right-aligned result, one margin
+// column. A result wider than the column keeps its tail behind a leading "…".
+func renderResult(b *strings.Builder, res calc.LineResult, resW int, isCursor bool, th *theme) {
+	if resW <= 0 {
+		return
+	}
+	fill, style := th.row[stPlain], th.result
+	if isCursor {
+		fill, style = th.curRow[stPlain], th.curResult
+	}
+	text := res.Text
+	if text == "" && res.Err != nil && isCursor {
+		text, style = "⚠", th.warn
+	}
+	inner := max(0, resW-2)
+	text = truncateLeft(text, inner)
+	tw := runewidth.StringWidth(text)
+	b.WriteString(fill.Render(strings.Repeat(" ", resW-1-tw)))
+	if text != "" {
+		b.WriteString(style.Render(text))
+	}
+	b.WriteString(fill.Render(" "))
+}
+
+// truncateLeft shortens s to at most width columns by replacing its head with "…".
+func truncateLeft(s string, width int) string {
+	if runewidth.StringWidth(s) <= width {
+		return s
+	}
+	if width <= 0 {
+		return ""
+	}
+	rs := []rune(s)
+	w, i := 0, len(rs)
+	for i > 0 {
+		rw := runewidth.RuneWidth(rs[i-1])
+		if w+rw > width-1 {
+			break
+		}
+		w += rw
+		i--
+	}
+	return "…" + string(rs[i:])
+}
+
+// truncateRight shortens s to at most width columns by replacing its tail with "…".
+func truncateRight(s string, width int) string {
+	if runewidth.StringWidth(s) <= width {
+		return s
+	}
+	if width <= 0 {
+		return ""
+	}
+	return runewidth.Truncate(s, width, "…")
+}
+
+// hint is a key hint in the status row; when space runs out, higher ranks go first.
+type hint struct {
+	text string
+	rank int
+}
+
+// fitHints joins, in display order, the most important hints that fit in width columns.
+func fitHints(hints []hint, width int) string {
+	for keep := len(hints); keep > 0; keep-- {
+		var parts []string
+		for _, h := range hints {
+			if h.rank <= keep {
+				parts = append(parts, h.text)
+			}
+		}
+		if s := strings.Join(parts, "  "); runewidth.StringWidth(s) <= width {
+			return s
+		}
+	}
+	return ""
+}
+
+// renderStatus draws the status row: left text, then right-aligned hints that still fit.
+func renderStatus(b *strings.Builder, left string, hints []hint, width int, th *theme) {
+	left = truncateRight(" "+left, width)
+	lw := runewidth.StringWidth(left)
+	line := left
+	if h := fitHints(hints, width-lw-2); h != "" {
+		line += strings.Repeat(" ", width-lw-runewidth.StringWidth(h)-1) + h + " "
+	} else {
+		line += strings.Repeat(" ", width-lw)
+	}
+	b.WriteString(th.status.Render(line))
+}

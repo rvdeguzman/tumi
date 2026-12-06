@@ -1,0 +1,496 @@
+package tui
+
+import (
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+
+	"github.com/mattn/go-runewidth"
+)
+
+// Editor is a line buffer with a cursor, a viewport and undo history.
+//
+// A line's rune slice is never mutated once stored in lines: edits build a new slice for the
+// line they change. Undo snapshots therefore copy only the outer slice and share the rest.
+type Editor struct {
+	lines    [][]rune
+	row, col int // col is a rune index into lines[row], 0..len
+	want     int // preferred display column for vertical moves; -1 when unset
+	top      int // first visible row
+	left     int // first visible display column of the cursor line
+
+	undo, redo []snapshot
+	group      editGroup // kind of the last edit, for coalescing
+	groupAt    time.Time
+	version    int // bumped by every change to the text
+	now        func() time.Time
+}
+
+type snapshot struct {
+	lines    [][]rune
+	row, col int
+}
+
+// editGroup classifies edits so a burst of the same kind becomes one undo step.
+type editGroup int
+
+const (
+	groupNone   editGroup = iota // never coalesces
+	groupType                    // typed characters
+	groupDelete                  // single-character deletes
+)
+
+const (
+	coalesceWindow = time.Second
+	undoLimit      = 1000
+	tabText        = "  "
+)
+
+// NewEditor returns an editor holding text with the cursor at the start.
+func NewEditor(text string) *Editor {
+	return &Editor{lines: splitLines(sanitize(text)), want: -1, now: time.Now}
+}
+
+// splitLines splits sanitized text on '\n'; the result always has at least one line.
+func splitLines(text []rune) [][]rune {
+	var lines [][]rune
+	for {
+		i := slices.Index(text, '\n')
+		if i < 0 {
+			return append(lines, text)
+		}
+		lines = append(lines, text[:i:i])
+		text = text[i+1:]
+	}
+}
+
+// sanitize normalizes line endings to '\n', expands tabs and drops other control characters.
+func sanitize(s string) []rune {
+	out := make([]rune, 0, len(s))
+	prevCR := false
+	for _, r := range s {
+		switch {
+		case r == '\r':
+			out = append(out, '\n')
+		case r == '\n':
+			if !prevCR {
+				out = append(out, '\n')
+			}
+		case r == '\t':
+			out = append(out, []rune(tabText)...)
+		case unicode.IsControl(r):
+		default:
+			out = append(out, r)
+		}
+		prevCR = r == '\r'
+	}
+	return out
+}
+
+// Lines returns the buffer. Callers must not modify it.
+func (e *Editor) Lines() [][]rune { return e.lines }
+
+// Strings returns the lines as strings.
+func (e *Editor) Strings() []string {
+	out := make([]string, len(e.lines))
+	for i, l := range e.lines {
+		out[i] = string(l)
+	}
+	return out
+}
+
+// Text returns the buffer joined with '\n'.
+func (e *Editor) Text() string { return strings.Join(e.Strings(), "\n") }
+
+// Cursor returns the cursor row and rune column.
+func (e *Editor) Cursor() (row, col int) { return e.row, e.col }
+
+// Top returns the first visible row.
+func (e *Editor) Top() int { return e.top }
+
+// HScroll returns the first visible display column of the cursor line.
+func (e *Editor) HScroll() int { return e.left }
+
+// Version changes whenever the text changes (edits, undo, redo).
+func (e *Editor) Version() int { return e.version }
+
+// ---- editing ----
+
+// begin records an undo point before a change, unless the change continues a burst of the
+// same group within coalesceWindow.
+func (e *Editor) begin(g editGroup) {
+	now := e.now()
+	if g == groupNone || g != e.group || now.Sub(e.groupAt) >= coalesceWindow {
+		e.undo = pushSnapshot(e.undo, e.snap())
+		e.redo = nil
+	}
+	e.group, e.groupAt = g, now
+	e.version++
+	e.want = -1
+}
+
+func pushSnapshot(stack []snapshot, s snapshot) []snapshot {
+	if len(stack) >= undoLimit {
+		stack = slices.Delete(stack, 0, 1)
+	}
+	return append(stack, s)
+}
+
+func (e *Editor) snap() snapshot {
+	return snapshot{lines: slices.Clone(e.lines), row: e.row, col: e.col}
+}
+
+// Type inserts typed text; consecutive typing within a second undoes as one step.
+func (e *Editor) Type(rs []rune) {
+	text := sanitize(string(rs))
+	if len(text) == 0 {
+		return
+	}
+	e.begin(groupType)
+	e.insert(text)
+}
+
+// Paste inserts text (possibly multi-line) as one undo step.
+func (e *Editor) Paste(s string) {
+	text := sanitize(s)
+	if len(text) == 0 {
+		return
+	}
+	e.begin(groupNone)
+	e.insert(text)
+}
+
+// Newline splits the line at the cursor.
+func (e *Editor) Newline() {
+	e.begin(groupNone)
+	e.insert([]rune{'\n'})
+}
+
+// Tab inserts two spaces.
+func (e *Editor) Tab() { e.Type([]rune(tabText)) }
+
+func (e *Editor) insert(text []rune) {
+	line := e.lines[e.row]
+	head, tail := line[:e.col], line[e.col:]
+	parts := splitLines(text)
+	last := len(parts) - 1
+	if last == 0 {
+		e.lines[e.row] = concat(head, text, tail)
+		e.col += len(text)
+		return
+	}
+	repl := make([][]rune, len(parts))
+	repl[0] = concat(head, parts[0])
+	copy(repl[1:last], parts[1:last])
+	repl[last] = concat(parts[last], tail)
+	e.lines = slices.Replace(e.lines, e.row, e.row+1, repl...)
+	e.row += last
+	e.col = len(parts[last])
+}
+
+// Backspace deletes the rune before the cursor, joining lines at column 0.
+func (e *Editor) Backspace() {
+	switch {
+	case e.col > 0:
+		e.begin(groupDelete)
+		e.cut(e.col-1, e.col)
+	case e.row > 0:
+		e.begin(groupNone)
+		e.row--
+		e.col = len(e.lines[e.row])
+		e.joinNext()
+	}
+}
+
+// Delete deletes the rune under the cursor, joining lines at end of line.
+func (e *Editor) Delete() {
+	switch {
+	case e.col < len(e.lines[e.row]):
+		e.begin(groupDelete)
+		e.cut(e.col, e.col+1)
+	case e.row < len(e.lines)-1:
+		e.begin(groupNone)
+		e.joinNext()
+	}
+}
+
+// DeleteWordBack deletes back to the previous word start (backspace at column 0).
+func (e *Editor) DeleteWordBack() {
+	if e.col == 0 {
+		e.Backspace()
+		return
+	}
+	start := wordLeft(e.lines[e.row], e.col)
+	e.begin(groupNone)
+	e.cut(start, e.col)
+}
+
+// DeleteWordForward deletes to the next word end (delete at end of line).
+func (e *Editor) DeleteWordForward() {
+	line := e.lines[e.row]
+	if e.col == len(line) {
+		e.Delete()
+		return
+	}
+	end := wordRight(line, e.col)
+	e.begin(groupNone)
+	e.cut(e.col, end)
+}
+
+// KillToEOL deletes to end of line; at end of line it joins the next line.
+func (e *Editor) KillToEOL() {
+	line := e.lines[e.row]
+	if e.col == len(line) {
+		e.Delete()
+		return
+	}
+	e.begin(groupNone)
+	e.cut(e.col, len(line))
+}
+
+// KillToBOL deletes from the start of the line to the cursor.
+func (e *Editor) KillToBOL() {
+	if e.col == 0 {
+		return
+	}
+	e.begin(groupNone)
+	e.cut(0, e.col)
+}
+
+// cut removes runes [a, b) of the cursor line and puts the cursor at a.
+func (e *Editor) cut(a, b int) {
+	line := e.lines[e.row]
+	e.lines[e.row] = concat(line[:a], line[b:])
+	e.col = a
+}
+
+// joinNext appends the next line to the cursor line.
+func (e *Editor) joinNext() {
+	e.lines[e.row] = concat(e.lines[e.row], e.lines[e.row+1])
+	e.lines = slices.Delete(e.lines, e.row+1, e.row+2)
+}
+
+func concat(parts ...[]rune) []rune {
+	n := 0
+	for _, p := range parts {
+		n += len(p)
+	}
+	out := make([]rune, 0, n)
+	for _, p := range parts {
+		out = append(out, p...)
+	}
+	return out
+}
+
+// Undo restores the state before the last edit group. It reports whether anything changed.
+func (e *Editor) Undo() bool { return e.travel(&e.undo, &e.redo) }
+
+// Redo reapplies the last undone edit group. It reports whether anything changed.
+func (e *Editor) Redo() bool { return e.travel(&e.redo, &e.undo) }
+
+func (e *Editor) travel(from, to *[]snapshot) bool {
+	n := len(*from)
+	if n == 0 {
+		return false
+	}
+	s := (*from)[n-1]
+	*from = (*from)[:n-1]
+	*to = pushSnapshot(*to, e.snap())
+	e.lines, e.row, e.col = s.lines, s.row, s.col
+	e.version++
+	e.moved()
+	return true
+}
+
+// ---- movement ----
+
+// moved ends the current undo group and the preferred column after a non-vertical move.
+func (e *Editor) moved() {
+	e.group = groupNone
+	e.want = -1
+}
+
+// Left moves one rune left, wrapping to the previous line end.
+func (e *Editor) Left() {
+	if e.col > 0 {
+		e.col--
+	} else if e.row > 0 {
+		e.row--
+		e.col = len(e.lines[e.row])
+	}
+	e.moved()
+}
+
+// Right moves one rune right, wrapping to the next line start.
+func (e *Editor) Right() {
+	if e.col < len(e.lines[e.row]) {
+		e.col++
+	} else if e.row < len(e.lines)-1 {
+		e.row++
+		e.col = 0
+	}
+	e.moved()
+}
+
+// WordLeft moves to the previous word start, wrapping at column 0.
+func (e *Editor) WordLeft() {
+	if e.col == 0 {
+		e.Left()
+		return
+	}
+	e.col = wordLeft(e.lines[e.row], e.col)
+	e.moved()
+}
+
+// WordRight moves to the next word end, wrapping at end of line.
+func (e *Editor) WordRight() {
+	line := e.lines[e.row]
+	if e.col == len(line) {
+		e.Right()
+		return
+	}
+	e.col = wordRight(line, e.col)
+	e.moved()
+}
+
+// Home moves to the start of the line.
+func (e *Editor) Home() { e.col = 0; e.moved() }
+
+// End moves to the end of the line.
+func (e *Editor) End() { e.col = len(e.lines[e.row]); e.moved() }
+
+// DocStart moves to the start of the document.
+func (e *Editor) DocStart() { e.row, e.col = 0, 0; e.moved() }
+
+// DocEnd moves to the end of the document.
+func (e *Editor) DocEnd() {
+	e.row = len(e.lines) - 1
+	e.col = len(e.lines[e.row])
+	e.moved()
+}
+
+// Up moves one line up, keeping the preferred display column.
+func (e *Editor) Up() { e.vmove(-1) }
+
+// Down moves one line down, keeping the preferred display column.
+func (e *Editor) Down() { e.vmove(1) }
+
+// PageUp moves the cursor and the view up by a page of height rows.
+func (e *Editor) PageUp(height int) {
+	step := max(1, height-1)
+	e.top = max(0, e.top-step)
+	e.vmove(-step)
+}
+
+// PageDown moves the cursor and the view down by a page of height rows.
+func (e *Editor) PageDown(height int) {
+	step := max(1, height-1)
+	e.top = min(max(0, len(e.lines)-height), e.top+step)
+	e.vmove(step)
+}
+
+func (e *Editor) vmove(d int) {
+	if e.want < 0 {
+		e.want = displayWidth(e.lines[e.row][:e.col])
+	}
+	e.row = clamp(e.row+d, 0, len(e.lines)-1)
+	e.col = colAt(e.lines[e.row], e.want)
+	e.group = groupNone
+}
+
+// ScrollBy scrolls the view by n rows within a viewport of height rows, dragging the cursor
+// along when it would leave the view.
+func (e *Editor) ScrollBy(n, height int) {
+	e.top = clamp(e.top+n, 0, max(0, len(e.lines)-height))
+	if r := clamp(e.row, e.top, e.top+height-1); r != e.row {
+		e.vmove(r - e.row)
+	}
+}
+
+// ClickAt puts the cursor on row at display column x of the rendered view.
+func (e *Editor) ClickAt(row, x int) {
+	if row >= len(e.lines) {
+		e.DocEnd()
+		return
+	}
+	if row == e.row {
+		x += e.left
+	}
+	e.row = max(0, row)
+	e.col = colAt(e.lines[e.row], x)
+	e.moved()
+}
+
+// Follow scrolls the view so the cursor is visible in a text area of height rows and width
+// display columns.
+func (e *Editor) Follow(height, width int) {
+	height, width = max(1, height), max(1, width)
+	e.top = clamp(e.top, max(0, e.row-height+1), min(e.row, max(0, len(e.lines)-height)))
+
+	line := e.lines[e.row]
+	x := displayWidth(line[:e.col])
+	cw := 1
+	if e.col < len(line) {
+		cw = max(1, runewidth.RuneWidth(line[e.col]))
+	}
+	if displayWidth(line)+1 <= width {
+		e.left = 0
+		return
+	}
+	e.left = clamp(e.left, x+cw-width, x)
+	e.left = max(0, e.left)
+}
+
+// ---- helpers ----
+
+func isWordRune(r rune) bool { return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r) }
+
+// wordLeft returns the start of the word before col.
+func wordLeft(line []rune, col int) int {
+	for col > 0 && !isWordRune(line[col-1]) {
+		col--
+	}
+	for col > 0 && isWordRune(line[col-1]) {
+		col--
+	}
+	return col
+}
+
+// wordRight returns the end of the word after col.
+func wordRight(line []rune, col int) int {
+	for col < len(line) && !isWordRune(line[col]) {
+		col++
+	}
+	for col < len(line) && isWordRune(line[col]) {
+		col++
+	}
+	return col
+}
+
+func displayWidth(rs []rune) int {
+	w := 0
+	for _, r := range rs {
+		w += runewidth.RuneWidth(r)
+	}
+	return w
+}
+
+// colAt returns the rune index whose cell covers display column x (len(line) past the end).
+func colAt(line []rune, x int) int {
+	w := 0
+	for i, r := range line {
+		w += runewidth.RuneWidth(r)
+		if w > x {
+			return i
+		}
+	}
+	return len(line)
+}
+
+func clamp(v, lo, hi int) int {
+	if hi < lo {
+		hi = lo
+	}
+	return min(max(v, lo), hi)
+}

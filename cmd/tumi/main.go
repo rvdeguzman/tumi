@@ -1,0 +1,156 @@
+// Command tumi is a live-calculating notepad for the terminal, after Numi.
+package main
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"tumi/internal/calc"
+	"tumi/internal/rates"
+	"tumi/internal/tui"
+)
+
+var version = "0.1.0"
+
+const usage = `tumi - a calculator notepad that answers every line as you type
+
+Usage:
+  tumi                  open the scratch document ($TUMI_FILE or the user config dir)
+  tumi FILE             open FILE (an existing file, or a new *.tumi, *.numi, *.txt)
+  tumi EXPR...          evaluate EXPR and print the result
+  tumi -e EXPR          evaluate EXPR; "\n" separates lines
+  ... | tumi            evaluate stdin, printing one result line per input line
+
+Examples:
+  tumi 5 km in miles
+  tumi -e 'rent = $1200\nrent * 12'
+  tumi '$30 + 20 EUR in GBP'
+
+Options:
+  -h, --help            show this help
+  --version             print the version
+`
+
+const cliRatesTimeout = 3 * time.Second
+
+func main() { os.Exit(run(os.Args[1:])) }
+
+func run(args []string) int {
+	if len(args) == 0 {
+		if stdinIsTerminal() {
+			path, err := tui.ScratchPath()
+			if err != nil {
+				return fail(err)
+			}
+			return runTUI(path, tui.Tour)
+		}
+		return evalStdin()
+	}
+	switch args[0] {
+	case "-h", "--help":
+		fmt.Print(usage)
+		return 0
+	case "--version":
+		fmt.Println("tumi", version)
+		return 0
+	case "-e":
+		if len(args) < 2 {
+			fmt.Fprint(os.Stderr, usage)
+			return 2
+		}
+		return evalExpr(strings.Join(args[1:], " "))
+	}
+	if len(args) == 1 && isDocument(args[0]) {
+		return runTUI(args[0], "")
+	}
+	return evalExpr(strings.Join(args, " "))
+}
+
+func runTUI(path, seed string) int {
+	if err := tui.Run(path, seed); err != nil {
+		return fail(err)
+	}
+	return 0
+}
+
+func fail(err error) int {
+	fmt.Fprintln(os.Stderr, "tumi:", err)
+	return 1
+}
+
+func stdinIsTerminal() bool {
+	fi, err := os.Stdin.Stat()
+	return err == nil && fi.Mode()&os.ModeCharDevice != 0
+}
+
+// isDocument reports whether arg names a file to open rather than an expression.
+func isDocument(arg string) bool {
+	if fi, err := os.Stat(arg); err == nil && !fi.IsDir() {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(arg)) {
+	case ".tumi", ".numi", ".txt":
+		return true
+	}
+	return false
+}
+
+// evalExpr prints one result per line of expr and fails when the last line has no value.
+func evalExpr(expr string) int {
+	lines := strings.Split(strings.ReplaceAll(expr, `\n`, "\n"), "\n")
+	results := evaluate(lines)
+	printResults(results)
+	switch last := results[len(results)-1]; {
+	case last.Err != nil:
+		return fail(last.Err)
+	case last.Text == "":
+		return fail(fmt.Errorf("no result for %q", lines[len(lines)-1]))
+	}
+	return 0
+}
+
+// evalStdin prints one line per input line, empty where a line has no value.
+func evalStdin() int {
+	data, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return fail(err)
+	}
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if text == "" {
+		return 0
+	}
+	printResults(evaluate(strings.Split(strings.TrimSuffix(text, "\n"), "\n")))
+	return 0
+}
+
+func printResults(results []calc.LineResult) {
+	var b strings.Builder
+	for _, r := range results {
+		b.WriteString(r.Text)
+		b.WriteByte('\n')
+	}
+	os.Stdout.WriteString(b.String())
+}
+
+func evaluate(lines []string) []calc.LineResult {
+	return calc.NewEngine(cliRates()).EvalDocument(lines, time.Now())
+}
+
+// cliRates returns cached rates, refreshing them first (briefly) when stale.
+func cliRates() calc.Rates {
+	r, stale := rates.Cached()
+	if !stale {
+		return r
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cliRatesTimeout)
+	defer cancel()
+	if fresh, err := rates.Refresh(ctx); err == nil {
+		return fresh
+	}
+	return r
+}
