@@ -124,7 +124,7 @@ func (e *env) lex(rs []rune, from int) (toks []*token, comments []Span) {
 				call := false
 				if len(toks) > 0 && toks[len(toks)-1].kind == tWord {
 					prev := toks[len(toks)-1]
-					prev.call = true
+					prev.call = prev.end == t.start
 					call = e.isFn(prev)
 				}
 				grouping = append(grouping, !call)

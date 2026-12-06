@@ -173,6 +173,11 @@ func (e *env) fuzzy(toks []*token) (Value, bool, error) {
 	cur := toks
 	v, ok, at, err := e.try(cur)
 	if !ok {
+		for _, t := range toks {
+			if t.kind == tWord && t.call && e.guess(t) == TokText {
+				return Value{}, true, fmt.Errorf("unknown function %s", t.text)
+			}
+		}
 		cur = slices.DeleteFunc(slices.Clone(toks), func(t *token) bool { return e.guess(t) == TokText })
 		for len(cur) > 0 {
 			if v, ok, at, err = e.try(cur); ok {

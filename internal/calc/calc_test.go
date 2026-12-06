@@ -57,6 +57,9 @@ func TestLines(t *testing.T) {
 		{"Rent: $1200", "$1,200"},
 		{"Lunch at 12:30", "12:30 PM"},
 		{"I paid $20 for lunch and $5 tip", "$25"},
+		{"I paid $20 for lunch", "$20"},
+		{"Rent: $1,200", "$1,200"},
+		{"foo (2)", "2"},
 		{"I walked 5 km to the store", "5 km"},
 
 		// Lexing: numbers and literals.
@@ -708,6 +711,9 @@ func TestDocuments(t *testing.T) {
 func TestErrors(t *testing.T) {
 	rows := []struct{ in, msg string }{
 		{"1/0", "division by zero"},
+		{"mean2([1 2])", "unknown function mean2"},
+		{"foo(3) + 2", "unknown function foo"},
+		{"value = foo(3)", "unknown function foo"},
 		{"5 km in kg", "can't convert km to kg"},
 		{"10 CAD in USD", "no rate for CAD"},
 		{"100 SEK in USD", "no rate for SEK"},
