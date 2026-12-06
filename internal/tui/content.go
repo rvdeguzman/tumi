@@ -100,7 +100,7 @@ var helpSections = []helpSection{
 	{"Functions and constants", []string{"sqrt 144", "round(pi, 4)", "log(2, 1024)", "max(3, 7)", "gcd(12, 18)", "pi", "e"}},
 	{"Trigonometry (degrees by default)", []string{"sin(30)", "tan 45", "cos(pi rad)", "asin(0.5)", "atan2(1, 1)", "sinh(1)", "rad", "sin(pi/2)", "asin(1)", "deg"}},
 	{"Linear algebra", []string{"A = [1, 2; 3, 4]", "det(A)", "inv(A)", "A * [1; 1]", "A'", "rref([1, 2, 3; 4, 5, 6])", "solve([2, 1; 1, 3], [3; 5])", "eig([2, 0; 0, 3])", "cross([1,0,0],[0,1,0])"}},
-	{"Vectors and statistics", []string{"v = [1 2 3]", "exp(v)", "sum(v)", "mean(v)", "argmax([0.1 0.7 0.2])", "softmax([1 2 3])"}},
+	{"Vectors and statistics", []string{"v = [1 2 3]", "exp(v)", "sum(v)", "mean(v)", "argmax([0.1 0.7 0.2])", "softmax([1 2 3])", "entropy(9, 5)", "gain([9 5], [6 2], [3 3])", "ncr(5, 2)", "f1(0.8, 0.6)"}},
 	{"Functions and derivatives", []string{"f(x) = x^2 + 3x", "f(2)", "ddx(f(x), 2)", "d2dx(x^3, 2)", "ddx(sin(x), 0)"}},
 	{"Notation", []string{"# Header line", "Rent: $1,200", "2 + 2 // comment", `"quoted text" 5 + 5`}},
 }

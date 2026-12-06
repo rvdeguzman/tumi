@@ -83,6 +83,14 @@ var callOnlyFunctions = map[string]function{
 	"argmax":    {1, -1, argExtreme(1), false},
 	"argmin":    {1, -1, argExtreme(-1), false},
 	"softmax":   {1, -1, softmaxFn, false},
+	"entropy":   {1, -1, entropyFn, false},
+	"gain":      {2, -1, gainFn, false},
+	"ncr":       {2, 2, combinations(false), false},
+	"npr":       {2, 2, combinations(true), false},
+	"precision": {2, 2, metricFn, false},
+	"recall":    {2, 2, metricFn, false},
+	"f1":        {2, 3, f1Fn, false},
+	"accuracy":  {1, 1, scalarResult(accuracy), false},
 }
 
 func init() { maps.Copy(functions, callOnlyFunctions) }

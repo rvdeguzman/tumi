@@ -618,6 +618,13 @@ var refs = map[string]func(e *env) (Value, error){
 func (p *parser) word() Value {
 	t := p.peek()
 	e := p.env
+	if fn, ok := builtin(t); ok {
+		_, isUnit := e.lookupUnit(t)
+		if !isUnit || isOp(p.peekAt(1), "(") {
+			p.take(TokFunction)
+			return p.call(t.low, fn)
+		}
+	}
 	if cur := e.currency(t); cur != nil {
 		// $5, $(2+3), and a signed amount after the symbol: $-5
 		k, sign := 1, 1.0
@@ -666,13 +673,6 @@ func (p *parser) word() Value {
 			return Value{} // the line already failed; skipping keeps failed recursion linear
 		}
 		return p.check(e.callUser(t.text, f, args))
-	}
-	if fn, ok := builtin(t); ok {
-		_, isUnit := e.lookupUnit(t)
-		if !isUnit || isOp(p.peekAt(1), "(") {
-			p.take(TokFunction)
-			return p.call(t.low, fn)
-		}
 	}
 	if v, ok := e.vars[t.text]; ok {
 		p.take(TokVariable)
