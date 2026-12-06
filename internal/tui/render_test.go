@@ -1,0 +1,141 @@
+package tui
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/mattn/go-runewidth"
+
+	"tumi/internal/calc"
+)
+
+// plainTheme renders no escape codes, so tests see only the layout.
+func plainTheme() *theme { return &theme{} }
+
+func res(text string) calc.LineResult { return calc.LineResult{Text: text} }
+
+func renderRows(t *testing.T, ed *Editor, results []calc.LineResult, width, height int) []string {
+	t.Helper()
+	lay := newLayout(width, height, results)
+	ed.Follow(lay.editH, lay.textW)
+	var b strings.Builder
+	renderEditor(&b, ed, results, lay, plainTheme())
+	rows := strings.Split(b.String(), "\n")
+	for i, r := range rows {
+		if w := runewidth.StringWidth(r); w != width {
+			t.Fatalf("row %d %q is %d columns wide, want %d", i, r, w, width)
+		}
+	}
+	return rows
+}
+
+func TestNewLayoutResultsColumnWidth(t *testing.T) {
+	cases := []struct {
+		name    string
+		width   int
+		results []calc.LineResult
+		resW    int
+	}{
+		{"minimum 12", 80, []calc.LineResult{res("42")}, 12},
+		{"widest + 2", 80, []calc.LineResult{res("$1,234,567.89")}, 15},
+		{"capped at 45%", 80, []calc.LineResult{res(strings.Repeat("9", 50))}, 36},
+		{"error reserves the warning sign", 80, []calc.LineResult{{Err: errors.New("x")}}, 12},
+	}
+	for _, c := range cases {
+		lay := newLayout(c.width, 10, c.results)
+		if lay.resW != c.resW || lay.textW != c.width-c.resW || lay.editH != 9 {
+			t.Errorf("%s: resW=%d textW=%d editH=%d, want resW=%d textW=%d editH=9",
+				c.name, lay.resW, lay.textW, lay.editH, c.resW, c.width-c.resW)
+		}
+	}
+}
+
+func TestRenderEditorRightAlignsResults(t *testing.T) {
+	ed := NewEditor("rent = $1,200\n\n2 + 2")
+	results := []calc.LineResult{res("$1,200"), {}, res("4")}
+	rows := renderRows(t, ed, results, 30, 5) // resW 12, textW 18
+
+	want := []string{
+		"rent = $1,200     " + "     $1,200 ",
+		"                  " + "            ",
+		"2 + 2             " + "          4 ",
+		strings.Repeat(" ", 30),
+	}
+	for i := range want {
+		if rows[i] != want[i] {
+			t.Errorf("row %d = %q, want %q", i, rows[i], want[i])
+		}
+	}
+}
+
+func TestRenderEditorTruncatesLongResultOnTheLeft(t *testing.T) {
+	ed := NewEditor("2^70")
+	rows := renderRows(t, ed, []calc.LineResult{res("1,180,591,620,717,411,303,424")}, 40, 2)
+	// resW = 18 (45% of 40): gap, 16 columns of result, margin.
+	if want := "2^70" + strings.Repeat(" ", 18) + " …717,411,303,424 "; rows[0] != want {
+		t.Fatalf("row = %q, want %q", rows[0], want)
+	}
+}
+
+func TestRenderEditorLongLines(t *testing.T) {
+	line := "this line is much too long for the text area"
+	ed := NewEditor(line + "\n" + line)
+	results := []calc.LineResult{{}, {}}
+
+	rows := renderRows(t, ed, results, 30, 3) // textW 18
+	if want := "this line is much…"; !strings.HasPrefix(rows[1], want) {
+		t.Errorf("non-cursor row = %q, want prefix %q", rows[1], want)
+	}
+	if want := "this line is much "; !strings.HasPrefix(rows[0], want) {
+		t.Errorf("cursor row at column 0 = %q, want prefix %q (no ellipsis)", rows[0], want)
+	}
+
+	ed.End()
+	rows = renderRows(t, ed, results, 30, 3)
+	// The cursor line scrolls so its end and the cursor cell after it are visible.
+	if want := line[len(line)-17:] + " "; !strings.HasPrefix(rows[0], want) {
+		t.Errorf("scrolled cursor row = %q, want prefix %q", rows[0], want)
+	}
+}
+
+func TestRenderEditorErrorMarkerOnlyOnCursorLine(t *testing.T) {
+	ed := NewEditor("1/0\n1/0")
+	failed := calc.LineResult{Err: errors.New("division by zero")}
+	rows := renderRows(t, ed, []calc.LineResult{failed, failed}, 30, 3)
+	if !strings.HasSuffix(rows[0], "⚠ ") {
+		t.Errorf("cursor row = %q, want a trailing ⚠", rows[0])
+	}
+	if strings.Contains(rows[1], "⚠") {
+		t.Errorf("non-cursor row = %q, want no marker", rows[1])
+	}
+}
+
+func TestRenderEditorWideRunes(t *testing.T) {
+	ed := NewEditor("¥5000 日本\n日本日本日本日本日本日本")
+	results := []calc.LineResult{res("¥5,000"), res("")}
+	rows := renderRows(t, ed, results, 30, 3) // widths are asserted per row
+	if !strings.HasPrefix(rows[1], "日本日本日本日本… ") {
+		t.Errorf("wide non-cursor row = %q, want 8 wide runes, … and a pad column", rows[1])
+	}
+}
+
+func TestRenderStatusDropsLeastImportantHints(t *testing.T) {
+	const left = "scratch.tumi ● · rates 2h ago" // 30 columns with the leading space
+	cases := []struct {
+		width int
+		want  string
+	}{
+		{100, " " + left + strings.Repeat(" ", 16) + "^S save  ^Y copy  ^Z undo  ^R rates  F1 help  ^Q quit "},
+		{50, " " + left + "   F1 help  ^Q quit "},
+		{36, " " + left + "      "},
+		{20, " scratch.tumi ● · r…"},
+	}
+	for _, c := range cases {
+		var b strings.Builder
+		renderStatus(&b, left, statusHints, c.width, plainTheme())
+		if got := b.String(); got != c.want {
+			t.Errorf("width %d: status = %q, want %q", c.width, got, c.want)
+		}
+	}
+}
