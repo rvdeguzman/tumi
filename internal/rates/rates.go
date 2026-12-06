@@ -52,8 +52,9 @@ func Cached() (r calc.Rates, stale bool) {
 }
 
 // Refresh fetches fiat and crypto prices, writes the cache, and returns the merged rates.
-// When one source fails, its prices come from the existing cache; it errors only when no
-// fresh price was fetched at all.
+// When one source fails, its prices come from the existing cache and Updated keeps the
+// cache's time, so the rates stay as stale as their oldest prices and the failed source is
+// retried; it errors only when no fresh price was fetched at all.
 func Refresh(ctx context.Context) (calc.Rates, error) {
 	var (
 		wg                 sync.WaitGroup
@@ -73,7 +74,11 @@ func Refresh(ctx context.Context) (calc.Rates, error) {
 	maps.Copy(merged, old.USDPer)
 	maps.Copy(merged, fiat)
 	maps.Copy(merged, crypto)
-	r := calc.Rates{USDPer: merged, Updated: time.Now()}
+	updated := time.Now()
+	if fiatErr != nil || cryptoErr != nil {
+		updated = old.Updated
+	}
+	r := calc.Rates{USDPer: merged, Updated: updated}
 	// The contract errors only on a failed fetch; an unwritable cache costs the next start
 	// a refetch and nothing more.
 	_ = save(r)

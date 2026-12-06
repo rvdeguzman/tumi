@@ -82,6 +82,28 @@ func TestRefreshKeepsCachedPricesOfFailedSource(t *testing.T) {
 	}
 }
 
+// A refresh where one source fails must not mark the cache fresh, or the failed source's
+// prices would not be retried for MaxAge.
+func TestPartialRefreshStaysStale(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("TUMI_CACHE_DIR", dir)
+	updated := time.Now().Add(-48 * time.Hour)
+	writeCache(t, dir, cacheFile{Updated: updated, USDPer: map[string]float64{"EUR": 9, "BTC": 1000}})
+	serve(t, &fiatURL, fiatOK)
+	serve(t, &cryptoURL, "")
+
+	r, err := Refresh(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Updated.Equal(updated) {
+		t.Errorf("Updated = %v, want the cache's %v", r.Updated, updated)
+	}
+	if cached, stale := Cached(); !stale || cached.USDPer["EUR"] != 1.25 {
+		t.Errorf("Cached() = %v, stale %v; want the fresh EUR price, still stale", cached, stale)
+	}
+}
+
 func TestRefreshErrorsWhenNothingFetched(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("TUMI_CACHE_DIR", dir)
