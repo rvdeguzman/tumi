@@ -36,9 +36,10 @@ type Span struct {
 
 // LineResult is the outcome of one document line.
 type LineResult struct {
-	Text  string // formatted result; "" when the line yields no value (blank, header, comment, plain text, error)
-	Color string // the result as #RRGGBB when it is a color (#F80, 0xFF8800 in color), for a swatch; else ""
-	Err   error  // set when the line parsed as an expression but evaluation failed (e.g. division by zero, unknown rate)
+	Text  string   // formatted result; "" when the line yields no value (blank, header, comment, plain text, error)
+	Rows  []string // a matrix result with 2+ rows drawn as an aligned grid (⎡1  2⎤ / ⎣3  4⎦); Text keeps the one-line form [1, 2; 3, 4]
+	Color string   // the result as #RRGGBB when it is a color (#F80, 0xFF8800 in color), for a swatch; else ""
+	Err   error    // set when the line parsed as an expression but evaluation failed (e.g. division by zero, unknown rate)
 	Spans []Span
 }
 
