@@ -173,8 +173,10 @@ func (e *env) fuzzy(toks []*token) (Value, bool, error) {
 	cur := toks
 	v, ok, at, err := e.try(cur)
 	if !ok {
-		for _, t := range toks {
-			if t.kind == tWord && t.call && e.guess(t) == TokText {
+		// An unknown word written as a call, foo(2), is a typo or missing function rather than
+		// prose; with a space, foo (2), it stays prose.
+		for i, t := range toks {
+			if t.kind == tWord && t.call && t.end == toks[i+1].start && e.guess(t) == TokText {
 				return Value{}, true, fmt.Errorf("unknown function %s", t.text)
 			}
 		}

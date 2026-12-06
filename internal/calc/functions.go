@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"slices"
 )
 
 // function is one row of the function table. maxArgs < 0 means variadic.
@@ -111,10 +112,10 @@ func (f function) apply(e *env, name string, args []Value) (Value, error) {
 		return Value{}, fmt.Errorf("wrong number of arguments to %s", name)
 	}
 	if f.entrywise && args[0].Kind == KindMatrix {
-		first := args[0]
-		defer func() { args[0] = first }()
-		m := newMatrix(first.Mat.Rows, first.Mat.Cols)
-		for i, x := range first.Mat.Data {
+		first := args[0].Mat
+		args = slices.Clone(args)
+		m := newMatrix(first.Rows, first.Cols)
+		for i, x := range first.Data {
 			args[0] = number(x)
 			v, err := f.call(e, args)
 			if err != nil {

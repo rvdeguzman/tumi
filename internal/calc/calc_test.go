@@ -60,6 +60,8 @@ func TestLines(t *testing.T) {
 		{"I paid $20 for lunch", "$20"},
 		{"Rent: $1,200", "$1,200"},
 		{"foo (2)", "2"},
+		{"det ([1 2; 3 4])", "-2"},
+		{"sqrt (16)", "4"},
 		{"I walked 5 km to the store", "5 km"},
 
 		// Information theory, combinatorics and classification metrics.
