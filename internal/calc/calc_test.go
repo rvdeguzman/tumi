@@ -542,6 +542,13 @@ func TestLines(t *testing.T) {
 		{"2024-01-31 + 1 month", "Thu, Feb 29, 2024"},
 		{"2024-03-31 - 1 month", "Thu, Feb 29, 2024"},
 		{"2024-02-30", errRow},
+		{"Jan 31 + 1 month", "Sat, Feb 28, 2026"},
+		{"jan 31 2024 + 1 month", "Thu, Feb 29, 2024"},
+		{"January 31, 2024 + 1 month", "Thu, Feb 29, 2024"},
+		{"Dec 25 - today", "19 d"},
+		{"Feb 29 2023", errRow},
+		{"Feb 30", errRow},
+		{"255 in oct", "0o377"},
 
 		// Compound units reduce.
 		{"60 mph * 2 h", "120 mi"},

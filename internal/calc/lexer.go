@@ -16,7 +16,7 @@ const (
 	tEOF   tokKind = iota
 	tNum           // num
 	tClock         // ymd holds hour, minute, second
-	tDate          // ymd holds year, month, day
+	tDate          // ymd holds year, month, day; year 0 means the current year
 	tOp            // text is the normalized operator
 	tWord          // text as written; merged words joined by one space
 )
@@ -101,6 +101,11 @@ func (e *env) lex(rs []rune, from int) (toks []*token, comments []Span) {
 			j := i + 1
 			for j < len(rs) && (isWordRune(rs[j]) || rs[j] == '\'' && unicode.IsLetter(at(j+1))) {
 				j++
+			}
+			if t := lexMonthDate(rs, i, j); t != nil {
+				toks = append(toks, t)
+				i = t.end
+				continue
 			}
 			toks = append(toks, newWord(rs, i, j))
 			i = j
@@ -194,6 +199,77 @@ func trimmedEnd(rs []rune) int {
 func newWord(rs []rune, i, j int) *token {
 	s := string(rs[i:j])
 	return &token{kind: tWord, text: s, low: strings.ToLower(s), start: i, end: j}
+}
+
+var monthNames = map[string]int{
+	"jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3, "apr": 4, "april": 4,
+	"may": 5, "jun": 6, "june": 6, "jul": 7, "july": 7, "aug": 8, "august": 8,
+	"sep": 9, "sept": 9, "september": 9, "oct": 10, "october": 10, "nov": 11, "november": 11,
+	"dec": 12, "december": 12,
+}
+
+// lexMonthDate reads a date written with a month name, the word rs[i:j]: Jan 31,
+// January 31 2027 or Jan 31, 2027. It returns nil when the word does not start one.
+func lexMonthDate(rs []rune, i, j int) *token {
+	m, ok := monthNames[strings.ToLower(string(rs[i:j]))]
+	if !ok {
+		return nil
+	}
+	at := func(k int) rune {
+		if k < len(rs) {
+			return rs[k]
+		}
+		return 0
+	}
+	skipSpace := func(k int) int {
+		for k < len(rs) && unicode.IsSpace(rs[k]) {
+			k++
+		}
+		return k
+	}
+	// number reads exactly n digits at k that end the word, or returns -1.
+	number := func(k, n int) int {
+		v := 0
+		for e := k + n; k < e; k++ {
+			if !isDigit(at(k)) {
+				return -1
+			}
+			v = v*10 + int(rs[k]-'0')
+		}
+		if r := at(k); isWordRune(r) || r == '.' || r == ':' || r == '-' {
+			return -1
+		}
+		return v
+	}
+	k := skipSpace(j)
+	if k == j {
+		return nil
+	}
+	n := 2
+	if !isDigit(at(k + 1)) {
+		n = 1
+	}
+	d := number(k, n)
+	if d < 1 || d > 31 {
+		return nil
+	}
+	end := k + n
+	y := 0
+	k = end
+	if at(k) == ',' {
+		k++
+	}
+	if s := skipSpace(k); s > k || k > end {
+		if v := number(s, 4); v >= 0 {
+			y, end = v, s+4
+		}
+	}
+	t := &token{kind: tDate, ymd: [3]int{y, m, d}, start: i, end: end}
+	// Without a year, the day is checked against a leap year here and the current year later.
+	if check := max(y, 2024); time.Date(check, time.Month(m), d, 0, 0, 0, 0, time.UTC).Day() != d {
+		t.err = fmt.Errorf("%s is not a date", string(rs[i:end]))
+	}
+	return t
 }
 
 // lexColor reads a #RGB or #RRGGBB color starting at rs[i] as its 24-bit number, or returns

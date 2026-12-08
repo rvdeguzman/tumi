@@ -2,6 +2,7 @@ package calc
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"time"
 )
@@ -526,7 +527,15 @@ func (p *parser) primary() Value {
 		if t.err != nil {
 			return p.check(Value{}, t.err)
 		}
-		return timeValue(time.Date(t.ymd[0], time.Month(t.ymd[1]), t.ymd[2], 0, 0, 0, 0, now.Location()), Date)
+		y := t.ymd[0]
+		if y == 0 {
+			y = now.Year()
+		}
+		d := time.Date(y, time.Month(t.ymd[1]), t.ymd[2], 0, 0, 0, 0, now.Location())
+		if d.Day() != t.ymd[2] {
+			return p.check(Value{}, fmt.Errorf("%s %d is not a date in %d", time.Month(t.ymd[1]), t.ymd[2], y))
+		}
+		return timeValue(d, Date)
 	case tOp:
 		switch t.text {
 		case "(":
