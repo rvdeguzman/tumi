@@ -11,10 +11,15 @@ tumi is a calculator notepad for the terminal, modeled on [Numi](https://numi.ap
 - Dates, times and timezones work in arithmetic, for example `now in Tokyo`, `3pm PST` or `Jan 31 + 1 month`.
 - Percentages read as words, for example `20% off $80` or `5% of 300`.
 - Vectors support entrywise functions and statistics, for example `exp([1 2 3])`, `mean([1 2 3])` or `softmax([1 2 3])`.
+- Matrices and calculus work in place, for example `det([2 1; 1 3])`, `solve(A, [3; 5])`, `eig(A)`, `rref(A)`, and `ddx(f(x), 2)` after defining `f(x) = x^3 - 2x`. Matrix results draw as grids.
 - Documents can use variables, labels, `prev`, `sum` and `avg`, functions, and trig with a degree or radian mode.
 - Numbers can show in hex, binary or color form, for example `255 in hex` or `#FF8800`.
 
 The editor has syntax highlighting, undo, clipboard copy, autosave and optional vim keys.
+
+Here it works through a problem set next to the assignment in tmux:
+
+![tumi solving a linear algebra and calculus problem set in tmux](docs/math.gif)
 
 ## Install
 
@@ -25,7 +30,7 @@ make install          # installs tumi to ~/.local/bin
 make install VIM=1    # installs tumi with vim keys on by default
 make build            # builds ./tumi
 make test             # runs go vet and go test
-make demo             # re-records docs/demo.gif (needs asciinema, agg)
+make demo             # re-records docs/demo.gif and docs/math.gif (needs asciinema, agg, tmux)
 ```
 
 ## Usage

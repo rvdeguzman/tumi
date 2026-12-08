@@ -26,3 +26,5 @@ clean:
 demo: build
 	asciinema rec --overwrite -q --window-size 90x22 -c "expect docs/demo.exp" docs/demo.cast
 	agg --font-size 16 --idle-time-limit 2 docs/demo.cast docs/demo.gif
+	asciinema rec --overwrite -q --window-size 110x32 -c "expect docs/math.exp" docs/math.cast
+	agg --font-size 16 --idle-time-limit 2 docs/math.cast docs/math.gif

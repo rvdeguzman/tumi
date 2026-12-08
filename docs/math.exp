@@ -1,0 +1,74 @@
+#!/usr/bin/expect -f
+# Records tumi solving a problem set next to the assignment in tmux, regenerate with: make demo.
+set env(TUMI_FILE) "/tmp/tumi-math.tumi"
+set env(TERM) "xterm-256color"
+foreach v {NO_COLOR CI} { catch {unset env($v)} }
+file delete -force $env(TUMI_FILE)
+catch {exec tmux -L tumidemo kill-server}
+# Pass tmux's output through untouched: a cooked tty turns its bare \n into \r\n.
+stty raw -echo
+
+spawn tmux -L tumidemo -f docs/demo.tmux.conf new-session -s hw -n homework \
+    "printf '\\033]2;tumi\\033\\\\'; ./tumi" \; \
+    split-window -h -l 45 "printf '\\033]2;assignment.md\\033\\\\'; LESS=-R less docs/assignment.md" \; \
+    select-pane -L
+
+# Waits ms milliseconds while relaying output to the recorder.
+proc pause {ms} {
+    set end [expr {[clock milliseconds] + $ms}]
+    while {[clock milliseconds] < $end} {
+        expect -timeout 0 -re ".+" {}
+        after 10
+    }
+}
+
+proc type {text} {
+    foreach ch [split $text ""] {
+        send -- $ch
+        pause 40
+    }
+    pause 500
+    send -- "\r"
+}
+
+# Moves focus to the left or right pane with the tmux prefix.
+proc pane {dir} {
+    send -- "\x02"
+    pause 120
+    if {$dir eq "left"} { send -- "\033\[D" } else { send -- "\033\[C" }
+    pause 700
+}
+
+pause 1500
+type "# Q1"
+type "A = \[2 1; 1 3\]"
+type "det(A)"
+type "inv(A)"
+type "# Q2"
+type "solve(A, \[3; 5\])"
+type "# Q3"
+type "eig(A)"
+type "# Q4"
+type "rref(\[1 2 3; 4 5 6\])"
+
+pane right
+foreach ch [split "/Q5" ""] { send -- $ch; pause 120 }
+send -- "\r"
+pause 1500
+pane left
+
+type "# Q5"
+type "f(x) = x^3 - 2x"
+type "f(2)"
+type "ddx(f(x), 2)"
+type "d2dx(f(x), 2)"
+type "# Q6"
+type "ncr(10, 3)"
+type "# Bonus"
+type "norm(\[3 4 12\])"
+pause 3500
+
+send -- "\x11"
+pause 400
+send -- "q"
+expect eof
