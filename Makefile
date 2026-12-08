@@ -4,7 +4,7 @@ BINDIR ?= $(PREFIX)/bin
 VIM ?= 0
 LDFLAGS := $(if $(filter 1,$(VIM)),-X main.defaultVim=true)
 
-.PHONY: build install uninstall test clean
+.PHONY: build install uninstall test clean demo
 
 build:
 	go build -ldflags '$(LDFLAGS)' -o tumi ./cmd/tumi
@@ -22,3 +22,7 @@ test:
 
 clean:
 	rm -f tumi
+
+demo: build
+	asciinema rec --overwrite -q --window-size 90x22 -c "expect docs/demo.exp" docs/demo.cast
+	agg --font-size 16 --idle-time-limit 2 docs/demo.cast docs/demo.gif

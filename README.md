@@ -2,6 +2,8 @@
 
 tumi is a calculator notepad for the terminal, modeled on [Numi](https://numi.app). You type on the left, and tumi shows each line's result on the right as you type.
 
+![tumi demo](docs/demo.gif)
+
 ## What it calculates
 
 - Units convert into each other, for example `5 km in miles` or `20 °C + 5 K`.
@@ -23,6 +25,7 @@ make install          # installs tumi to ~/.local/bin
 make install VIM=1    # installs tumi with vim keys on by default
 make build            # builds ./tumi
 make test             # runs go vet and go test
+make demo             # re-records docs/demo.gif (needs asciinema, agg)
 ```
 
 ## Usage

@@ -1,0 +1,41 @@
+#!/usr/bin/expect -f
+# Drives tumi for the README recording, regenerate with: make demo.
+set env(TUMI_FILE) "/tmp/tumi-demo.tumi"
+file delete -force $env(TUMI_FILE)
+spawn ./tumi
+
+# Waits ms milliseconds while relaying tumi's output to the recorder.
+proc pause {ms} {
+    set end [expr {[clock milliseconds] + $ms}]
+    while {[clock milliseconds] < $end} {
+        expect -timeout 0 -re ".+" {}
+        after 10
+    }
+}
+
+proc type {text} {
+    foreach ch [split $text ""] {
+        send -- $ch
+        pause 45
+    }
+    pause 600
+    send -- "\r"
+}
+
+pause 800
+type "# Groceries"
+type "milk = \$3.50"
+type "bread = \$4 * 2"
+type "sum"
+type "20% off prev"
+type ""
+type "5 km in miles"
+type "20 °C in °F"
+type "\$30 + 20 EUR in GBP"
+type "now in Tokyo"
+type "Jan 31 + 1 month"
+type "255 in hex"
+type "mean(\[1 2 3 4\])"
+pause 2500
+send -- "\x11"
+expect eof
