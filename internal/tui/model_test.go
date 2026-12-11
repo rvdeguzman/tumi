@@ -3,14 +3,17 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"tumi/internal/calc"
+	"tumi/internal/config"
 )
 
 // lenEngine stands in for calc.Engine: each non-blank line evaluates to its rune count.
@@ -28,10 +31,15 @@ func (lenEngine) EvalDocument(lines []string, _ time.Time) []calc.LineResult {
 
 func (lenEngine) SetRates(calc.Rates) {}
 
+func (lenEngine) SetOptions(calc.Options) {}
+
+// newTestModel returns a 40×6 model of text with default settings, which it saves to a
+// temporary config file.
 func newTestModel(t *testing.T, text string) (*model, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "doc.tumi")
-	m := newModel(NewEditor(text), lenEngine{}, path, plainTheme(), time.Now)
+	t.Setenv("TUMI_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+	m := newModel(NewEditor(text), lenEngine{}, path, config.Default(), plainTheme(), time.Now)
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: 6})
 	return m, path
 }
@@ -47,13 +55,12 @@ func send(m *model, msgs ...tea.Msg) tea.Cmd {
 func TestTypingUpdatesResultsInTheSameFrame(t *testing.T) {
 	m, _ := newTestModel(t, "")
 	send(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("12")})
-	first := strings.Split(m.View(), "\n")[0]
-	if !strings.HasSuffix(first, " 2 ") {
+	if first := editRows(m)[0]; !strings.HasSuffix(first, " 2") {
 		t.Fatalf("row after typing = %q, want result 2", first)
 	}
 	send(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("+3")}, tea.KeyMsg{Type: tea.KeyEnter})
-	rows := strings.Split(m.View(), "\n")
-	if !strings.HasSuffix(rows[0], " 4 ") || strings.TrimSpace(rows[1]) != "" {
+	rows := editRows(m)
+	if !strings.HasSuffix(rows[0], " 4") || strings.TrimSpace(rows[1]) != "" {
 		t.Fatalf("rows after enter = %q", rows[:2])
 	}
 	send(m, tea.KeyMsg{Type: tea.KeyCtrlZ})
@@ -125,15 +132,30 @@ func (g gridEngine) EvalDocument(lines []string, now time.Time) []calc.LineResul
 // gridModel returns a 40-column model of the given height evaluating with gridEngine.
 func gridModel(t *testing.T, text string, height int) *model {
 	t.Helper()
-	m := newModel(NewEditor(text), gridEngine{}, filepath.Join(t.TempDir(), "doc.tumi"), plainTheme(), time.Now)
+	m := newModel(NewEditor(text), gridEngine{}, filepath.Join(t.TempDir(), "doc.tumi"), config.Default(), plainTheme(), time.Now)
 	m.Update(tea.WindowSizeMsg{Width: 40, Height: height})
 	return m
 }
 
-// editRows returns the document rows of the view, without the status row.
+// viewRows returns the rows of the view, checking each is exactly the terminal width.
+func viewRows(t *testing.T, m *model) []string {
+	t.Helper()
+	rows := strings.Split(m.View(), "\n")
+	if len(rows) != m.lay.height {
+		t.Fatalf("view has %d rows, want %d", len(rows), m.lay.height)
+	}
+	for i, r := range rows {
+		if w := lipgloss.Width(r); w != m.lay.width {
+			t.Fatalf("row %d %q is %d columns wide, want %d", i, r, w, m.lay.width)
+		}
+	}
+	return rows
+}
+
+// editRows returns the text and results column of the document rows of an unframed view.
 func editRows(m *model) []string {
 	rows := strings.Split(m.View(), "\n")
-	return rows[:len(rows)-1]
+	return column(rows[:m.lay.editH], m.lay)
 }
 
 func assertCursorRow(t *testing.T, m *model, want int) {
@@ -152,7 +174,7 @@ func TestCursorOnAGridKeepsAllItsRowsInView(t *testing.T) {
 		t.Fatalf("view starts %q, %q; want lines c and m3", rows[0], rows[1])
 	}
 	for i, want := range []string{"⎡1⎤", "⎢2⎥", "⎣3⎦"} {
-		if !strings.HasSuffix(rows[1+i], " "+want+" ") {
+		if !strings.HasSuffix(rows[1+i], " "+want) {
 			t.Errorf("row %d = %q, want grid row %q", 1+i, rows[1+i], want)
 		}
 	}
@@ -175,7 +197,7 @@ func TestClickOnAGridRowLandsOnItsLine(t *testing.T) {
 		{0, 4, 2, 1}, // past the document: its end
 	}
 	for _, c := range cases {
-		send(m, click(c.x, c.y))
+		send(m, click(c.x+m.lay.left, c.y))
 		if row, col := m.ed.Cursor(); row != c.row || col != c.col {
 			t.Errorf("click at (%d,%d): cursor (%d,%d), want (%d,%d)", c.x, c.y, row, col, c.row, c.col)
 		}
@@ -195,7 +217,7 @@ func TestPageKeysCountScreenRows(t *testing.T) {
 	assertCursorRow(t, m, 1)
 	send(m, tea.KeyMsg{Type: tea.KeyPgUp})
 	assertCursorRow(t, m, 0)
-	if rows := editRows(m); !strings.HasSuffix(rows[2], " ⎣3⎦ ") {
+	if rows := editRows(m); !strings.HasSuffix(rows[2], " ⎣3⎦") {
 		t.Fatalf("back at the top row 2 = %q, want the grid's last row", rows[2])
 	}
 }
@@ -211,5 +233,81 @@ func TestWheelScrollsScreenRowsPastAGrid(t *testing.T) {
 	assertCursorRow(t, m, 4)
 	if rows := editRows(m); !strings.HasPrefix(rows[0], "c ") || !strings.HasPrefix(rows[2], "e ") {
 		t.Fatalf("after wheel up the view is %q, want lines c to e", rows)
+	}
+}
+
+func TestDrawerTogglesVimLiveAndSavesIt(t *testing.T) {
+	m, _ := newTestModel(t, "a")
+	send(m, tea.WindowSizeMsg{Width: 100, Height: 24}, tea.KeyMsg{Type: tea.KeyF2})
+	if !m.drawer {
+		t.Fatal("F2 did not open the settings drawer")
+	}
+	send(m, keyMsgs("j ")...) // On launch, then Vim keys
+	if m.vim == nil || !strings.HasPrefix(m.statusLeft(), "NORMAL") {
+		t.Fatalf("after toggling vim keys the status is %q, want NORMAL", m.statusLeft())
+	}
+	if s, err := config.Load(); err != nil || !s.Vim {
+		t.Fatalf("saved settings %+v, %v; want vim on", s, err)
+	}
+	send(m, tea.KeyMsg{Type: tea.KeyEscape})
+	send(m, keyMsgs("x")...) // a vim key now, not typed text
+	if m.drawer || m.ed.Text() != "" {
+		t.Fatalf("drawer open %v, text %q; want it closed and x to delete the a", m.drawer, m.ed.Text())
+	}
+}
+
+func TestDrawerReflowsTheDocument(t *testing.T) {
+	m, _ := newTestModel(t, "12345")
+	send(m, tea.WindowSizeMsg{Width: 100, Height: 24}, tea.KeyMsg{Type: tea.KeyF2})
+	rows := viewRows(t, m)
+	if m.lay.areaW != 100-drawerWidth {
+		t.Fatalf("document area is %d columns, want %d", m.lay.areaW, 100-drawerWidth)
+	}
+	doc := string([]rune(rows[0])[:m.lay.areaW])
+	if got := strings.Fields(doc); !slices.Equal(got, []string{"▎", "12345", "5"}) || !strings.HasSuffix(doc, "5"+pad(m.lay.right())) {
+		t.Errorf("first row's document part = %q, want the line with its result at the column's edge", doc)
+	}
+	if !strings.Contains(rows[1], "Settings") || !strings.Contains(rows[4], "On launch") {
+		t.Errorf("drawer rows = %q, want the title and the first setting", rows[:5])
+	}
+}
+
+func TestDrawerTakesANarrowTerminal(t *testing.T) {
+	m, _ := newTestModel(t, "12345")
+	send(m, tea.WindowSizeMsg{Width: 50, Height: 24}, tea.KeyMsg{Type: tea.KeyF2})
+	rows := viewRows(t, m)
+	if all := strings.Join(rows, "\n"); strings.Contains(all, "12345") || !strings.Contains(all, "Thousands") {
+		t.Errorf("narrow view = %q, want only the drawer", rows)
+	}
+}
+
+// focus puts the drawer's focus on the setting labelled label.
+func focus(m *model, label string) {
+	m.drawerRow = slices.IndexFunc(settingRows, func(r settingRow) bool { return r.label == label })
+}
+
+func TestDrawerAppliesLeadersFrameAndTheme(t *testing.T) {
+	m, _ := newTestModel(t, "12345")
+	send(m, tea.WindowSizeMsg{Width: 60, Height: 10})
+	if row := editRows(m)[0]; strings.Contains(row, "·") {
+		t.Fatalf("leaders drawn by default: %q", row)
+	}
+	focus(m, "Leaders")
+	m.cycleSetting(1)
+	focus(m, "Frame")
+	m.cycleSetting(1)
+	focus(m, "Theme")
+	m.cycleSetting(1)
+	m.th = plainTheme() // keep the view free of escape codes
+	send(m, tea.WindowSizeMsg{Width: 60, Height: 10})
+	rows := viewRows(t, m)
+	if !strings.HasPrefix(rows[0], "╭─ tumi · doc.tumi") || !strings.HasPrefix(rows[8], "╰") {
+		t.Fatalf("framed view = %q, want a rounded border", rows)
+	}
+	if !strings.Contains(rows[1], "12345 ····") {
+		t.Errorf("row %q, want leaders", rows[1])
+	}
+	if s, _ := config.Load(); !s.Frame || !s.Leaders || s.Theme != "midnight" {
+		t.Errorf("saved settings %+v, want frame, leaders and the theme after auto", s)
 	}
 }

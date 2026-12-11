@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -9,81 +10,65 @@ import (
 	"tumi/internal/calc"
 )
 
-// Style slots of a row: one per calc.TokenKind, then unhighlighted text, the cursor cell and
-// selected text.
 const (
-	nKinds   = int(calc.TokText) + 1
-	stPlain  = nKinds
-	stCursor = nKinds + 1
-	stSelect = nKinds + 2
-	nStyles  = nKinds + 3
+	maxColumn       = 100 // widest the text and results column gets
+	drawerWidth     = 36  // columns of the settings drawer
+	drawerFullBelow = 70  // on terminals narrower than this the drawer takes the full width
 )
 
-type rowStyles [nStyles]lipgloss.Style
-
-// theme holds every style the view uses. The cursor row has its own copies with a background.
-type theme struct {
-	row, curRow          rowStyles
-	result, curResult    lipgloss.Style
-	warn                 lipgloss.Style // ⚠ on the cursor row when its line failed
-	status               lipgloss.Style
-	helpBox, helpHeading lipgloss.Style
-	helpResult           lipgloss.Style
+// view is what the layout depends on besides the terminal size and the results.
+type view struct {
+	frame, lineNums, leaders, drawer bool
 }
 
-func ac(light, dark string) lipgloss.AdaptiveColor {
-	return lipgloss.AdaptiveColor{Light: light, Dark: dark}
-}
-
-func defaultTheme() *theme {
-	cursorBg := ac("#EEF1F5", "#1F242C")
-	accent := ac("#1A7F37", "#56D364")
-	s := lipgloss.NewStyle
-	var row rowStyles
-	row[calc.TokNumber] = s().Foreground(ac("#1F2328", "#E6EDF3"))
-	row[calc.TokUnit] = s().Foreground(ac("#0969DA", "#79C0FF"))
-	row[calc.TokOperator] = s().Foreground(ac("#8250DF", "#D2A8FF"))
-	row[calc.TokKeyword] = s().Foreground(ac("#BC4C00", "#FFA657"))
-	row[calc.TokFunction] = s().Foreground(ac("#6639BA", "#BC8CFF"))
-	row[calc.TokVariable] = s().Foreground(ac("#116329", "#7EE787"))
-	row[calc.TokConstant] = s().Foreground(ac("#0550AE", "#A5D6FF"))
-	row[calc.TokComment] = s().Foreground(ac("#8C959F", "#6E7681")).Italic(true)
-	row[calc.TokHeader] = s().Foreground(ac("#1F2328", "#F0F6FC")).Bold(true)
-	row[calc.TokLabel] = s().Foreground(ac("#57606A", "#8B949E"))
-	row[calc.TokText] = s().Foreground(ac("#6E7781", "#7D8590"))
-	row[stPlain] = s()
-	row[stCursor] = s().Reverse(true)
-	row[stSelect] = s().Background(ac("#B6D7FF", "#264F78"))
-
-	var cur rowStyles
-	for i, st := range row {
-		cur[i] = st.Background(cursorBg)
-	}
-	cur[stCursor] = row[stCursor]
-	cur[stSelect] = row[stSelect]
-
-	return &theme{
-		row:         row,
-		curRow:      cur,
-		result:      s().Foreground(accent),
-		curResult:   s().Foreground(ac("#0E5A26", "#7EE787")).Bold(true).Background(cursorBg),
-		warn:        s().Foreground(ac("#9A6700", "#D29922")).Faint(true).Background(cursorBg),
-		status:      s().Foreground(ac("#24292F", "#ADBAC7")).Background(ac("#E1E4E8", "#2D333B")),
-		helpBox:     s().Border(lipgloss.RoundedBorder()).BorderForeground(ac("#8C959F", "#545D68")).Padding(0, 1),
-		helpHeading: s().Bold(true).Foreground(ac("#0969DA", "#79C0FF")),
-		helpResult:  s().Foreground(accent),
-	}
-}
-
-// layout splits the terminal into a text area, a results column and a status row.
+// layout places the document: an optional frame, then a centred column of text with results
+// right-aligned at its right edge, then the status row. The settings drawer, when open, takes
+// the columns right of the area.
 type layout struct {
-	width, height int
+	width, height int // the terminal
+	areaW         int // columns of the document area, left of the drawer
+	border        int // 1 with the frame: its column at each side and its row above and below
+	left          int // columns inside the frame before the text: padding, gutter, cursor bar
+	gutterW       int // line-number columns, 0 when line numbers are off
 	textW, resW   int
-	editH         int // rows available to the document
+	editH         int // document rows
+	leaders       bool
 }
 
-// newLayout sizes the results column to min(widest result row + 2, 45% of width), at least 12.
-func newLayout(width, height int, results []calc.LineResult) layout {
+// innerW is the width inside the frame.
+func (l layout) innerW() int { return l.areaW - 2*l.border }
+
+// colW is the width of the text and results column.
+func (l layout) colW() int { return l.textW + l.resW }
+
+// right is the number of padding columns after the column, inside the frame.
+func (l layout) right() int { return max(0, l.innerW()-l.left-l.colW()) }
+
+// newLayout centres a column of at most maxColumn columns in the document area, with side
+// padding of a twelfth of the width (1 to 8 columns). The results take
+// min(widest result row + 2, 45% of the column), at least 12.
+func newLayout(width, height int, results []calc.LineResult, v view) layout {
+	lay := layout{width: width, height: height, areaW: width, leaders: v.leaders}
+	if v.drawer {
+		lay.areaW = max(0, width-drawerWidth)
+		if width < drawerFullBelow {
+			lay.areaW = 0
+		}
+	}
+	if v.frame && lay.areaW >= 4 && height >= 4 {
+		lay.border = 1
+	}
+	inner := lay.innerW()
+	pad := clamp(inner/12, 1, 8)
+	colW := clamp(inner-2*pad, 0, maxColumn)
+	lay.left = (inner - colW) / 2
+	if v.lineNums {
+		lay.gutterW = max(2, len(strconv.Itoa(len(results))))
+		if need := lay.gutterW + 3; lay.left < need {
+			lay.left = min(need, inner)
+			colW = clamp(inner-lay.left-pad, 0, colW)
+		}
+	}
 	widest := 0
 	for _, r := range results {
 		w := 0
@@ -98,15 +83,10 @@ func newLayout(width, height int, results []calc.LineResult) layout {
 		}
 		widest = max(widest, w)
 	}
-	resW := max(12, min(widest+2, width*45/100))
-	resW = min(resW, max(0, width-1))
-	return layout{
-		width:  width,
-		height: height,
-		textW:  width - resW,
-		resW:   resW,
-		editH:  max(0, height-1),
-	}
+	lay.resW = min(max(12, min(widest+2, colW*45/100)), max(0, colW-1))
+	lay.textW = colW - lay.resW
+	lay.editH = max(0, height-1-2*lay.border)
+	return lay
 }
 
 // lineHeight is how many screen rows a line with result r takes: one per grid row, else 1.
@@ -129,42 +109,117 @@ func rowHeights(results []calc.LineResult) []int {
 	return h
 }
 
-// renderEditor draws the screen rows of the document from ed.Top(): highlighted text left,
-// result right-aligned. A grid result goes on down the rows below its line, which have no
-// text. sel is the Visual selection to highlight, or nil.
-func renderEditor(b *strings.Builder, ed *Editor, results []calc.LineResult, lay layout, th *theme, sel *span) {
+// fill writes n blank columns in style st.
+func fill(b *strings.Builder, st lipgloss.Style, n int) {
+	if n > 0 {
+		b.WriteString(st.Render(strings.Repeat(" ", n)))
+	}
+}
+
+// isHeader reports whether res is a "# Header" line.
+func isHeader(res calc.LineResult) bool {
+	return len(res.Spans) == 1 && res.Spans[0].Kind == calc.TokHeader
+}
+
+// renderEditor draws the screen rows of the document from ed.Top(), each lay.innerW() wide:
+// highlighted text left, result right-aligned, a header line as a section rule unless the
+// cursor is on it. A grid result goes on down the rows below its line, which have no text.
+// sel is the Visual selection to highlight, or nil.
+func renderEditor(ed *Editor, results []calc.LineResult, lay layout, th *theme, sel *span) []string {
+	rows := make([]string, lay.editH)
 	lines := ed.Lines()
 	crow, ccol := ed.Cursor()
 	i, sub := ed.lineAt(ed.Top())
-	for y := range lay.editH {
-		if y > 0 {
-			b.WriteByte('\n')
-		}
+	colW := lay.colW()
+	var b strings.Builder
+	for y := range rows {
+		b.Reset()
 		if i >= len(lines) {
-			b.WriteString(strings.Repeat(" ", lay.width))
+			fill(&b, th.base, lay.innerW())
+			rows[y] = b.String()
 			continue
 		}
 		var res calc.LineResult
 		if i < len(results) {
 			res = results[i]
 		}
-		isCursor, st := i == crow, &th.row
-		if isCursor {
-			st = &th.curRow
+		isCursor := i == crow
+		renderPrefix(&b, lay, i, sub, isCursor, th)
+		selFrom, selTo := sel.cols(i, lines[i])
+		if sub == 0 && !isCursor && selFrom == selTo && isHeader(res) {
+			renderRule(&b, lines[i], colW, th)
+		} else {
+			used := 0
+			switch {
+			case sub > 0:
+			case isCursor:
+				used = renderText(&b, lines[i], res.Spans, ed.HScroll(), lay.textW, ccol, selFrom, selTo, &th.row)
+			default:
+				used = renderText(&b, lines[i], res.Spans, 0, lay.textW, -1, selFrom, selTo, &th.row)
+			}
+			cell, cw := resultCell(res, sub, lay.resW, isCursor, th)
+			gap := colW - used - cw
+			if lay.leaders && sub == 0 && res.Text != "" && gap >= 3 {
+				fill(&b, th.base, 1)
+				b.WriteString(th.leader.Render(strings.Repeat("·", gap-2)))
+				fill(&b, th.base, 1)
+			} else {
+				fill(&b, th.base, gap)
+			}
+			b.WriteString(cell)
 		}
-		switch selFrom, selTo := sel.cols(i, lines[i]); {
-		case sub > 0:
-			renderText(b, nil, nil, 0, lay.textW, -1, 0, 0, st)
-		case isCursor:
-			renderText(b, lines[i], res.Spans, ed.HScroll(), lay.textW, ccol, selFrom, selTo, st)
-		default:
-			renderText(b, lines[i], res.Spans, 0, lay.textW, -1, selFrom, selTo, st)
-		}
-		renderResult(b, res, sub, lay.resW, isCursor, th)
+		fill(&b, th.base, lay.right())
+		rows[y] = b.String()
 		if sub++; sub == ed.height(i) {
 			i, sub = i+1, 0
 		}
 	}
+	return rows
+}
+
+// renderPrefix writes the lay.left columns before the text: padding, the line number when
+// line numbers are on, and ▎ two columns before the text on the cursor line.
+func renderPrefix(b *strings.Builder, lay layout, line, sub int, isCursor bool, th *theme) {
+	if lay.left <= 0 {
+		return
+	}
+	bar, x := max(0, lay.left-2), 0
+	if lay.gutterW > 0 {
+		g := lay.left - 3 - lay.gutterW
+		num := ""
+		if sub == 0 {
+			num = strconv.Itoa(line + 1)
+		}
+		fill(b, th.base, g+lay.gutterW-len(num))
+		if num != "" {
+			st := th.gutter
+			if isCursor {
+				st = th.gutterCur
+			}
+			b.WriteString(st.Render(num))
+		}
+		x = g + lay.gutterW
+	}
+	fill(b, th.base, bar-x)
+	if isCursor && sub == 0 {
+		b.WriteString(th.bar.Render("▎"))
+	} else {
+		fill(b, th.base, 1)
+	}
+	fill(b, th.base, lay.left-bar-1)
+}
+
+// renderRule writes a header line as a section rule width columns wide: ── Title ─────.
+func renderRule(b *strings.Builder, line []rune, width int, th *theme) {
+	title := strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(string(line)), "#"))
+	title = truncateRight(title, width-5)
+	if title == "" {
+		b.WriteString(th.rule.Render(strings.Repeat("─", max(0, width))))
+		return
+	}
+	b.WriteString(th.rule.Render("── "))
+	b.WriteString(th.ruleTitle.Render(title))
+	b.WriteString(th.rule.Render(" " + strings.Repeat("─", width-4-uniseg.StringWidth(title))))
 }
 
 // segments batches consecutive runes of one style into a single Render call.
@@ -192,13 +247,13 @@ func (s *segments) flush() {
 	}
 }
 
-// renderText writes exactly width display columns of line starting at display column from.
-// cursor is the cursor's rune index (a grapheme boundary), or -1 for a non-cursor line; a
-// non-cursor line that does not fit ends with "…". Runes [selFrom, selTo) are selected, and
-// a selTo past the line end selects the cell after it too.
-func renderText(b *strings.Builder, line []rune, spans []calc.Span, from, width, cursor, selFrom, selTo int, st *rowStyles) {
+// renderText writes at most width display columns of line starting at display column from,
+// and returns how many it wrote. cursor is the cursor's rune index (a grapheme boundary), or
+// -1 for a non-cursor line; a non-cursor line that does not fit ends with "…". Runes
+// [selFrom, selTo) are selected, and a selTo past the line end selects the cell after it too.
+func renderText(b *strings.Builder, line []rune, spans []calc.Span, from, width, cursor, selFrom, selTo int, st *rowStyles) int {
 	if width <= 0 {
-		return
+		return 0
 	}
 	seg := segments{b: b, st: st, style: stPlain}
 	avail := width
@@ -245,10 +300,8 @@ func renderText(b *strings.Builder, line []rune, spans []calc.Span, from, width,
 	if ellipsis {
 		seg.put(stPlain, "…", 1)
 	}
-	if seg.filled < width {
-		seg.put(stPlain, strings.Repeat(" ", width-seg.filled), width-seg.filled)
-	}
 	seg.flush()
+	return seg.filled
 }
 
 // swatch is drawn in a color result's color in front of it; swatchW is its width.
@@ -257,36 +310,31 @@ const (
 	swatchW = 3
 )
 
-// renderResult writes screen row k of a result in the results column: one gap column, the
-// right-aligned text, one margin column. A color result has a swatch in front when it fits.
-// Text wider than the column keeps its tail behind a leading "…".
-func renderResult(b *strings.Builder, res calc.LineResult, k, resW int, isCursor bool, th *theme) {
-	if resW <= 0 {
-		return
-	}
-	fill, style := th.row[stPlain], th.result
+// resultCell renders screen row k of a result for a results column resW wide, which keeps
+// one gap column before it, and returns it with its width. A color result has a swatch in
+// front when it fits. Text wider than the column keeps its tail behind a leading "…".
+func resultCell(res calc.LineResult, k, resW int, isCursor bool, th *theme) (string, int) {
+	style := th.result
 	if isCursor {
-		fill, style = th.curRow[stPlain], th.curResult
+		style = th.curResult
 	}
 	text := resultRow(res, k)
 	if text == "" && res.Err != nil && isCursor {
 		text, style = "⚠", th.warn
 	}
-	inner := max(0, resW-2)
+	inner := max(0, resW-1)
 	text = truncateLeft(text, inner)
+	if text == "" {
+		return "", 0
+	}
 	tw := uniseg.StringWidth(text)
-	sw := 0
+	var b strings.Builder
 	if res.Color != "" && tw+swatchW <= inner {
-		sw = swatchW
+		b.WriteString(th.base.Foreground(lipgloss.Color(res.Color)).Render(swatch))
+		tw += swatchW
 	}
-	b.WriteString(fill.Render(strings.Repeat(" ", resW-1-tw-sw)))
-	if sw > 0 {
-		b.WriteString(fill.Foreground(lipgloss.Color(res.Color)).Render(swatch))
-	}
-	if text != "" {
-		b.WriteString(style.Render(text))
-	}
-	b.WriteString(fill.Render(" "))
+	b.WriteString(style.Render(text))
+	return b.String(), tw
 }
 
 // truncateLeft shortens s to at most width columns by replacing its head with "…".
@@ -342,22 +390,65 @@ func fitHints(hints []hint, width int) string {
 				parts = append(parts, h.text)
 			}
 		}
-		if s := strings.Join(parts, "  "); uniseg.StringWidth(s) <= width {
+		if s := strings.Join(parts, " · "); uniseg.StringWidth(s) <= width {
 			return s
 		}
 	}
 	return ""
 }
 
-// renderStatus draws the status row: left text, then right-aligned hints that still fit.
-func renderStatus(b *strings.Builder, left string, hints []hint, width int, th *theme) {
-	left = truncateRight(" "+left, width)
-	lw := uniseg.StringWidth(left)
-	line := left
-	if h := fitHints(hints, width-lw-2); h != "" {
-		line += strings.Repeat(" ", width-lw-uniseg.StringWidth(h)-1) + h + " "
-	} else {
-		line += strings.Repeat(" ", width-lw)
+// renderStatus draws the status row across the document area, aligned with the text column:
+// left text, then msg (a warning) or else the hints that fit, flush right.
+func renderStatus(left string, hints []hint, msg string, lay layout, th *theme) string {
+	x0, w := lay.border+lay.left, lay.colW()
+	if w < 30 { // too narrow to align: use the whole row
+		x0, w = min(1, lay.areaW), max(0, lay.areaW-2)
 	}
-	b.WriteString(th.status.Render(line))
+	left = truncateRight(left, w)
+	lw := uniseg.StringWidth(left)
+	right, rst := fitHints(hints, w-lw-2), th.status
+	if msg != "" {
+		right, rst = truncateRight(msg, w-lw-2), th.statusWarn
+	}
+	rw := uniseg.StringWidth(right)
+	var b strings.Builder
+	fill(&b, th.base, x0)
+	if left != "" {
+		b.WriteString(th.status.Render(left))
+	}
+	fill(&b, th.base, w-lw-rw)
+	if right != "" {
+		b.WriteString(rst.Render(right))
+	}
+	fill(&b, th.base, lay.areaW-x0-w)
+	return b.String()
+}
+
+// renderFrame wraps the document rows in a rounded border lay.areaW wide, with title on the
+// left of its top edge and note on the right when both fit.
+func renderFrame(rows []string, title, note string, lay layout, th *theme) []string {
+	w := lay.areaW
+	room := w - 6 // ╭─ title ─╮ less the title
+	if uniseg.StringWidth(title)+uniseg.StringWidth(note)+3 > room {
+		note = ""
+	}
+	title = truncateRight(title, room)
+	var top strings.Builder
+	top.WriteString(th.frame.Render("╭─ "))
+	top.WriteString(th.frameTitle.Render(title))
+	rest := w - 4 - uniseg.StringWidth(title) - 2 // after "╭─ title " and before "─╮"
+	if note != "" {
+		top.WriteString(th.frame.Render(" " + strings.Repeat("─", rest-uniseg.StringWidth(note)-2) + " "))
+		top.WriteString(th.frameTitle.Render(note))
+		top.WriteString(th.frame.Render(" ─╮"))
+	} else {
+		top.WriteString(th.frame.Render(" " + strings.Repeat("─", max(0, rest)) + "─╮"))
+	}
+	out := make([]string, 0, len(rows)+2)
+	out = append(out, top.String())
+	side := th.frame.Render("│")
+	for _, r := range rows {
+		out = append(out, side+r+side)
+	}
+	return append(out, th.frame.Render("╰"+strings.Repeat("─", w-2)+"╯"))
 }

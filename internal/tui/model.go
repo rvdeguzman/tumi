@@ -1,10 +1,13 @@
-// Package tui is the full-screen tumi editor: a document on the left, live results on the right.
+// Package tui is the full-screen tumi editor: a centred document with live results on the
+// right of each line, and a settings drawer that applies changes as they are made.
 package tui
 
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"tumi/internal/calc"
+	"tumi/internal/config"
 	"tumi/internal/rates"
 )
 
@@ -22,14 +26,13 @@ const (
 	wheelStep      = 3
 )
 
-var statusHints = []hint{
-	{"^S save", 3}, {"^Y copy", 5}, {"^Z undo", 4}, {"^R rates", 6}, {"F1 help", 1}, {"^Q quit", 2},
-}
+var statusHints = []hint{{"F2 settings", 1}, {"F1 help", 2}}
 
 // evaluator is the part of *calc.Engine the model uses.
 type evaluator interface {
 	EvalDocument(lines []string, now time.Time) []calc.LineResult
 	SetRates(r calc.Rates)
+	SetOptions(o calc.Options)
 }
 
 type (
@@ -53,6 +56,11 @@ type model struct {
 	path         string
 	savedVersion int
 
+	settings  config.Settings // as saved; a --vim flag shows only in vim
+	dark      bool            // the terminal background is dark, for the auto theme
+	drawer    bool            // the settings drawer is open
+	drawerRow int             // the focused row of settingRows
+
 	refresh      func(context.Context) (calc.Rates, error)
 	ratesUpdated time.Time
 	ratesBusy    bool
@@ -69,9 +77,11 @@ type model struct {
 	vim *vim // nil unless vim keys are on
 }
 
-// Run opens path in the full-screen editor, with vim keys when vimKeys is set. A missing file
-// starts with seed and is created on the first save; with no seed it starts empty and unmodified.
-func Run(path, seed string, vimKeys bool) error {
+// Run opens path in the full-screen editor with settings s, and vim keys when vimKeys is set
+// (a flag may override s.Vim for this run). A missing file starts with seed and is created on
+// the first save; with no seed it starts empty and unmodified. Changes in the settings drawer
+// are saved with config.Save.
+func Run(path, seed string, s config.Settings, vimKeys bool) error {
 	text, exists, err := loadDoc(path)
 	if err != nil {
 		return err
@@ -81,8 +91,14 @@ func Run(path, seed string, vimKeys bool) error {
 		text, saved = seed, -1
 	}
 	r, stale := rates.Cached()
-	lipgloss.HasDarkBackground() // query the terminal before Bubble Tea owns stdin
-	m := newModel(NewEditor(text), calc.NewEngine(r), path, defaultTheme(), time.Now)
+	dark := guessDark(os.Getenv("COLORFGBG"))
+	if s.Theme == config.ThemeAuto {
+		// Only auto asks the terminal, and before Bubble Tea owns stdin: some terminals never
+		// answer, which stalls startup.
+		dark = lipgloss.HasDarkBackground()
+	}
+	m := newModel(NewEditor(text), calc.NewEngine(r), path, s, newTheme(s.Theme, dark), time.Now)
+	m.dark = dark
 	m.savedVersion = saved
 	m.ratesUpdated = r.Updated
 	m.refresh = rates.Refresh
@@ -94,8 +110,16 @@ func Run(path, seed string, vimKeys bool) error {
 	return err
 }
 
-func newModel(ed *Editor, eng evaluator, path string, th *theme, now func() time.Time) *model {
-	m := &model{ed: ed, eng: eng, path: path, th: th, now: now}
+// guessDark reads COLORFGBG ("15;0": foreground;background), which some terminals set, without
+// querying the terminal; light backgrounds are colors 7 and 15. Unset means dark.
+func guessDark(colorfgbg string) bool {
+	bg, err := strconv.Atoi(colorfgbg[strings.LastIndexByte(colorfgbg, ';')+1:])
+	return err != nil || bg != 7 && bg != 15
+}
+
+func newModel(ed *Editor, eng evaluator, path string, s config.Settings, th *theme, now func() time.Time) *model {
+	m := &model{ed: ed, eng: eng, path: path, settings: s, th: th, now: now, dark: true}
+	eng.SetOptions(s.CalcOptions())
 	m.eval()
 	return m
 }
@@ -158,15 +182,20 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.vim != nil && m.vim.mode != vimInsert {
 		m.ed.ontoChar() // Normal and Visual mode keep the cursor on a character
 	}
-	m.lay = newLayout(m.lay.width, m.lay.height, m.results)
+	m.lay = newLayout(m.lay.width, m.lay.height, m.results, view{
+		frame: m.settings.Frame, lineNums: m.settings.LineNums, leaders: m.settings.Leaders, drawer: m.drawer,
+	})
 	m.ed.Follow(m.lay.editH, m.lay.textW)
 	return m, cmd
 }
 
-// handleKey routes a key to the help overlay, the keys every mode shares, vim keys or plain
-// editing.
+// handleKey routes a key to the settings drawer, the help overlay, the keys every mode
+// shares, vim keys or plain editing.
 func (m *model) handleKey(k tea.KeyMsg) tea.Cmd {
-	if m.help {
+	switch {
+	case m.drawer:
+		return m.drawerKey(k)
+	case m.help:
 		return m.handleHelpKey(k)
 	}
 	if cmd, ok := m.appKey(k.String()); ok {
@@ -187,6 +216,8 @@ func (m *model) appKey(key string) (tea.Cmd, bool) {
 		return m.copyResult(), true
 	case "f1", "ctrl+_":
 		m.openHelp()
+	case "f2", "ctrl+o":
+		m.openDrawer()
 	case "ctrl+q", "ctrl+c":
 		return m.quit(), true
 	default:
@@ -294,33 +325,36 @@ func (m *model) handleHelpKey(k tea.KeyMsg) tea.Cmd {
 	return nil
 }
 
+// handleMouse scrolls the document or the help with the wheel, and moves the cursor to a
+// click in the document. The settings drawer ignores the mouse.
 func (m *model) handleMouse(e tea.MouseMsg) {
+	lay := m.lay
+	x, y := e.X-lay.border-lay.left, e.Y-lay.border
 	switch {
+	case e.X >= lay.areaW:
 	case m.help && e.Button == tea.MouseButtonWheelUp:
 		m.scrollHelp(-wheelStep)
 	case m.help && e.Button == tea.MouseButtonWheelDown:
 		m.scrollHelp(wheelStep)
 	case m.help:
 	case e.Button == tea.MouseButtonWheelUp:
-		m.ed.ScrollBy(-wheelStep, m.lay.editH)
+		m.ed.ScrollBy(-wheelStep, lay.editH)
 	case e.Button == tea.MouseButtonWheelDown:
-		m.ed.ScrollBy(wheelStep, m.lay.editH)
-	case e.Button == tea.MouseButtonLeft && e.Action == tea.MouseActionPress && e.Y < m.lay.editH:
-		m.ed.ClickAt(m.ed.Top()+e.Y, e.X)
+		m.ed.ScrollBy(wheelStep, lay.editH)
+	case e.Button == tea.MouseButtonLeft && e.Action == tea.MouseActionPress && y >= 0 && y < lay.editH:
+		m.ed.ClickAt(m.ed.Top()+y, max(0, x))
 	}
 }
 
 func (m *model) openHelp() {
-	m.help, m.helpTop = true, 0
+	m.help, m.helpTop, m.drawer = true, 0, false
 	m.helpResults = m.eng.EvalDocument(helpDoc(), m.now())
 }
 
 func (m *model) scrollHelp(n int) {
-	total := len(helpLines(m.helpResults, m.helpWidth(), m.th, m.vim != nil))
+	total := len(helpLines(m.helpResults, helpWidth(m.lay), m.th, m.vim != nil))
 	m.helpTop = clamp(m.helpTop+n, 0, max(0, total-helpVisible(m.lay)))
 }
-
-func (m *model) helpWidth() int { return max(0, m.lay.width-helpBoxChrome) }
 
 func (m *model) setFlash(s string) {
 	m.flash, m.flashUntil = s, m.now().Add(flashDuration)
@@ -393,26 +427,42 @@ func ago(d time.Duration) string {
 	return fmt.Sprintf("%dd ago", int(d/(24*time.Hour)))
 }
 
+// statusLeft is the left of the status row: the vim mode and pending keys, the file with ●
+// while unsaved, the rates and the angle mode. The frame shows the file and rates instead.
+// While a ":" command is typed it is the command line.
 func (m *model) statusLeft() string {
 	if v := m.vim; v != nil && v.mode == vimCommand {
 		return ":" + string(v.cmdline) + "█"
 	}
-	parts := []string{filepath.Base(m.path)}
-	if m.ed.Version() != m.savedVersion {
-		parts[0] += " ●"
-	}
+	var parts []string
 	if m.vim != nil {
-		parts = append([]string{m.vim.status()}, parts...)
+		parts = append(parts, m.vim.status())
 	}
-	parts = append(parts, m.ratesStatus())
+	if !m.settings.Frame {
+		parts = append(parts, m.fileStatus(), m.ratesStatus())
+	}
+	parts = append(parts, angleName(m.settings.Radians))
+	return strings.Join(parts, " · ")
+}
+
+// fileStatus is the document's file name, with ● while it has unsaved changes.
+func (m *model) fileStatus() string {
+	if m.ed.Version() != m.savedVersion {
+		return filepath.Base(m.path) + " ●"
+	}
+	return filepath.Base(m.path)
+}
+
+// statusMsg is a message that replaces the hints: a recent flash, else the cursor line's error.
+func (m *model) statusMsg() string {
 	row, _ := m.ed.Cursor()
 	switch {
 	case m.flash != "" && m.now().Before(m.flashUntil):
-		parts = append(parts, m.flash)
+		return m.flash
 	case m.results[row].Err != nil:
-		parts = append(parts, "⚠ "+m.results[row].Err.Error())
+		return "⚠ " + m.results[row].Err.Error()
 	}
-	return strings.Join(parts, " · ")
+	return ""
 }
 
 func (m *model) hints() []hint {
@@ -422,19 +472,34 @@ func (m *model) hints() []hint {
 	return vimHints[m.vim.mode]
 }
 
+// View draws the document area (frame, document or help, status row) and the settings drawer
+// to its right, each row exactly the terminal width.
 func (m *model) View() string {
-	if m.lay.width <= 0 || m.lay.height <= 0 {
+	lay := m.lay
+	if lay.width <= 0 || lay.height <= 0 {
 		return ""
 	}
-	var b strings.Builder
-	if m.help {
-		renderHelp(&b, helpLines(m.helpResults, m.helpWidth(), m.th, m.vim != nil), m.helpTop, m.lay, m.th)
-	} else {
-		renderEditor(&b, m.ed, m.results, m.lay, m.th, m.visualSpan())
+	var rows []string
+	if lay.areaW > 0 {
+		if m.help {
+			rows = renderHelp(helpLines(m.helpResults, helpWidth(lay), m.th, m.vim != nil), m.helpTop, lay, m.th)
+		} else {
+			rows = renderEditor(m.ed, m.results, lay, m.th, m.visualSpan())
+		}
+		if lay.border > 0 {
+			rows = renderFrame(rows, "tumi · "+m.fileStatus(), m.ratesStatus(), lay, m.th)
+		}
+		rows = append(rows, renderStatus(m.statusLeft(), m.hints(), m.statusMsg(), lay, m.th))
 	}
-	if m.lay.editH > 0 {
-		b.WriteByte('\n')
+	if m.drawer {
+		drawer := m.renderDrawer(lay.width-lay.areaW, lay.height)
+		if rows == nil {
+			rows = drawer
+		} else {
+			for y := range rows {
+				rows[y] += drawer[y]
+			}
+		}
 	}
-	renderStatus(&b, m.statusLeft(), m.hints(), m.lay.width, m.th)
-	return b.String()
+	return strings.Join(rows, "\n")
 }

@@ -3,8 +3,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,20 +15,22 @@ import (
 	"github.com/charmbracelet/x/term"
 
 	"tumi/internal/calc"
+	"tumi/internal/config"
 	"tumi/internal/rates"
 	"tumi/internal/tui"
 )
 
 var version = "0.1.0"
 
-// defaultVim turns vim keys on when nothing says otherwise; `make install VIM=1` sets it with
-// -ldflags "-X main.defaultVim=true".
+// defaultVim turns vim keys on until the settings file exists; `make install VIM=1` sets it
+// with -ldflags "-X main.defaultVim=true".
 var defaultVim = "false"
 
 const usage = `tumi - a calculator notepad that answers every line as you type
 
 Usage:
-  tumi                  open the scratch document ($TUMI_FILE or the user config dir)
+  tumi                  open the scratch document ($TUMI_FILE or the user config dir), or
+                        what the On launch setting picks: the last file or a blank page
   tumi --demo           open a throwaway tour of every feature
   tumi --vim [FILE]     edit with vim keys (works with --demo too)
   tumi FILE             open FILE (an existing file, or a new *.tumi, *.numi, *.txt)
@@ -42,10 +46,16 @@ Examples:
 Options:
   -h, --help            show this help
   --version             print the version
-  --vim, --no-vim       vim keys on or off: Normal, Insert and Visual modes, :w :q (F1 lists them)
+  --vim, --no-vim       vim keys on or off for this run: Normal, Insert and Visual modes, :w :q
+
+Settings:
+  F2 in the editor opens the settings drawer; changes apply at once and are saved to
+  $TUMI_CONFIG or <user config dir>/tumi/config.json. --vim, --no-vim and TUMI_VIM override
+  the saved vim keys for one run. Results printed here follow the math settings too.
 
 Environment:
   TUMI_VIM=1            turn vim keys on without --vim (TUMI_VIM=0 turns them off)
+  TUMI_CONFIG           the settings file
 `
 
 const cliRatesTimeout = 3 * time.Second
@@ -53,16 +63,14 @@ const cliRatesTimeout = 3 * time.Second
 func main() { os.Exit(run(os.Args[1:])) }
 
 func run(args []string) int {
-	args, vim := vimKeys(args, os.Getenv("TUMI_VIM"), defaultVim == "true")
+	s := loadSettings()
+	args, vim := vimKeys(args, os.Getenv("TUMI_VIM"), s.Vim)
+	opts := s.CalcOptions()
 	if len(args) == 0 {
 		if stdinIsTerminal() {
-			path, err := tui.ScratchPath()
-			if err != nil {
-				return fail(err)
-			}
-			return runTUI(path, "", vim)
+			return launch(s, vim)
 		}
-		return evalStdin()
+		return evalStdin(opts)
 	}
 	switch args[0] {
 	case "-h", "--help":
@@ -72,24 +80,37 @@ func run(args []string) int {
 		fmt.Println("tumi", version)
 		return 0
 	case "--demo":
-		return runDemo(vim)
+		return runThrowaway("demo.tumi", tui.Tour, s, vim)
 	case "-e":
 		if len(args) < 2 {
 			fmt.Fprint(os.Stderr, usage)
 			return 2
 		}
-		return evalExpr(strings.Join(args[1:], " "))
+		return evalExpr(strings.Join(args[1:], " "), opts)
 	}
 	if len(args) == 1 && isDocument(args[0]) {
-		return runTUI(args[0], "", vim)
+		return openDoc(args[0], s, vim)
 	}
-	return evalExpr(strings.Join(args, " "))
+	return evalExpr(strings.Join(args, " "), opts)
+}
+
+// loadSettings reads the saved settings. Until the settings file exists, vim keys follow the
+// build default; a settings file that cannot be read gives the defaults and a warning.
+func loadSettings() config.Settings {
+	s, err := config.Load()
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		s.Vim = defaultVim == "true"
+	case err != nil:
+		fmt.Fprintln(os.Stderr, "tumi: settings:", err, "(using the defaults)")
+	}
+	return s
 }
 
 // vimKeys removes every --vim and --no-vim from args and reports whether vim keys are on. The
-// last flag wins, else TUMI_VIM (env) when set ("0" is off), else the build default.
-func vimKeys(args []string, env string, def bool) ([]string, bool) {
-	on := def
+// last flag wins, else TUMI_VIM (env) when set ("0" is off), else saved, the saved setting.
+func vimKeys(args []string, env string, saved bool) ([]string, bool) {
+	on := saved
 	if env != "" {
 		on = env != "0"
 	}
@@ -107,21 +128,61 @@ func vimKeys(args []string, env string, def bool) ([]string, bool) {
 	return rest, on
 }
 
-func runTUI(path, seed string, vim bool) int {
-	if err := tui.Run(path, seed, vim); err != nil {
+// launch opens what `tumi` without a file argument opens, by the On launch setting.
+func launch(s config.Settings, vim bool) int {
+	scratch, err := tui.ScratchPath()
+	if err != nil {
+		return fail(err)
+	}
+	path, blank := launchDoc(s, scratch)
+	if blank {
+		return runThrowaway("untitled.tumi", "", s, vim)
+	}
+	return openDoc(path, s, vim)
+}
+
+// launchDoc picks the document for `tumi` without a file argument: scratch, or for
+// config.LaunchLast the last file opened while it still exists. blank is set for
+// config.LaunchBlank, which opens a throwaway document instead.
+func launchDoc(s config.Settings, scratch string) (path string, blank bool) {
+	switch s.OnLaunch {
+	case config.LaunchBlank:
+		return "", true
+	case config.LaunchLast:
+		if fi, err := os.Stat(s.LastFile); s.LastFile != "" && err == nil && !fi.IsDir() {
+			return s.LastFile, false
+		}
+	}
+	return scratch, false
+}
+
+// openDoc edits path and records it as the last file opened.
+func openDoc(path string, s config.Settings, vim bool) int {
+	if abs, err := filepath.Abs(path); err == nil && abs != s.LastFile {
+		s.LastFile = abs
+		if err := config.Save(s); err != nil {
+			fmt.Fprintln(os.Stderr, "tumi: settings:", err)
+		}
+	}
+	return runTUI(path, "", s, vim)
+}
+
+func runTUI(path, seed string, s config.Settings, vim bool) int {
+	if err := tui.Run(path, seed, s, vim); err != nil {
 		return fail(err)
 	}
 	return 0
 }
 
-// runDemo opens the tour in a temporary file, so trying it never touches the scratch document.
-func runDemo(vim bool) int {
-	dir, err := os.MkdirTemp("", "tumi-demo")
+// runThrowaway edits a document named name, starting as seed, in a temporary directory removed
+// on exit, so it never touches the scratch document or the last file.
+func runThrowaway(name, seed string, s config.Settings, vim bool) int {
+	dir, err := os.MkdirTemp("", "tumi")
 	if err != nil {
 		return fail(err)
 	}
 	defer os.RemoveAll(dir)
-	return runTUI(filepath.Join(dir, "demo.tumi"), tui.Tour, vim)
+	return runTUI(filepath.Join(dir, name), seed, s, vim)
 }
 
 func fail(err error) int {
@@ -147,9 +208,9 @@ func isDocument(arg string) bool {
 
 // evalExpr prints one result per line of expr and fails when the last line has no value. On a
 // terminal a matrix prints as its grid.
-func evalExpr(expr string) int {
+func evalExpr(expr string, opts calc.Options) int {
 	lines := strings.Split(strings.ReplaceAll(expr, `\n`, "\n"), "\n")
-	results := evaluate(lines)
+	results := evaluate(lines, opts)
 	printResults(os.Stdout, results, term.IsTerminal(os.Stdout.Fd()))
 	switch last := results[len(results)-1]; {
 	case last.Err != nil:
@@ -162,7 +223,7 @@ func evalExpr(expr string) int {
 
 // evalStdin prints one line per input line, empty where a line has no value; a matrix prints
 // in its one-line form so the output lines up with the input.
-func evalStdin() int {
+func evalStdin(opts calc.Options) int {
 	data, err := io.ReadAll(os.Stdin)
 	if err != nil {
 		return fail(err)
@@ -171,7 +232,7 @@ func evalStdin() int {
 	if text == "" {
 		return 0
 	}
-	printResults(os.Stdout, evaluate(strings.Split(strings.TrimSuffix(text, "\n"), "\n")), false)
+	printResults(os.Stdout, evaluate(strings.Split(strings.TrimSuffix(text, "\n"), "\n"), opts), false)
 	return 0
 }
 
@@ -190,8 +251,10 @@ func printResults(w io.Writer, results []calc.LineResult, grid bool) {
 	io.WriteString(w, b.String())
 }
 
-func evaluate(lines []string) []calc.LineResult {
-	return calc.NewEngine(cliRates()).EvalDocument(lines, time.Now())
+func evaluate(lines []string, opts calc.Options) []calc.LineResult {
+	e := calc.NewEngine(cliRates())
+	e.SetOptions(opts)
+	return e.EvalDocument(lines, time.Now())
 }
 
 // cliRates returns cached rates, refreshing them first (briefly) when stale.

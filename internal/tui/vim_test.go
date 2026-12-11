@@ -298,7 +298,7 @@ func TestVimQuitBangDiscards(t *testing.T) {
 func TestVimUnknownCommandFlashes(t *testing.T) {
 	m, _ := vimModel(t, "|a")
 	send(m, keyMsgs(":nope<cr>")...)
-	if s := m.statusLeft(); !strings.Contains(s, "not a command: nope") {
+	if s := m.statusMsg(); !strings.Contains(s, "not a command: nope") {
 		t.Fatalf("status = %q, want the unknown command reported", s)
 	}
 }
@@ -324,26 +324,24 @@ func TestVimStatusShowsModeAndPendingKeys(t *testing.T) {
 func TestVimTypingInInsertModeUpdatesResultsInTheSameFrame(t *testing.T) {
 	m, _ := vimModel(t, "|")
 	send(m, keyMsgs("i12")...)
-	if first := strings.Split(m.View(), "\n")[0]; !strings.HasSuffix(first, " 2 ") {
+	if first := editRows(m)[0]; !strings.HasSuffix(first, " 2") {
 		t.Fatalf("row after typing = %q, want result 2", first)
 	}
 	send(m, keyMsgs("<esc>yyp")...)
-	rows := strings.Split(m.View(), "\n")
-	if !strings.HasSuffix(rows[1], " 2 ") {
-		t.Fatalf("row after yyp = %q, want result 2", rows[1])
+	if row := editRows(m)[1]; !strings.HasSuffix(row, " 2") {
+		t.Fatalf("row after yyp = %q, want result 2", row)
 	}
 }
 
 func TestVimSelectionIsHighlighted(t *testing.T) {
 	m, _ := vimModel(t, "|abc def\nghi")
 	m.th.row[stSelect] = lipgloss.NewStyle().Transform(strings.ToUpper)
-	m.th.curRow[stSelect] = m.th.row[stSelect]
 	send(m, keyMsgs("vee")...) // the cursor cell itself is drawn as the cursor
-	if row := strings.Split(m.View(), "\n")[0]; !strings.HasPrefix(row, "ABC DEf") {
+	if row := editRows(m)[0]; !strings.HasPrefix(row, "ABC DEf") {
 		t.Fatalf("selected row = %q, want prefix %q", row, "ABC DEf")
 	}
 	send(m, keyMsgs("<esc>Vj")...) // the cursor sits on the i
-	rows := strings.Split(m.View(), "\n")
+	rows := editRows(m)
 	if !strings.HasPrefix(rows[0], "ABC DEF") || !strings.HasPrefix(rows[1], "GHi") {
 		t.Fatalf("V-LINE rows = %q, want both lines selected", rows[:2])
 	}

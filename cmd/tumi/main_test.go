@@ -1,13 +1,16 @@
 package main
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"tumi/internal/calc"
+	"tumi/internal/config"
 )
 
 func TestDevNullStdinIsEvaluatedNotEdited(t *testing.T) {
@@ -19,8 +22,9 @@ func TestDevNullStdinIsEvaluatedNotEdited(t *testing.T) {
 	stdin := os.Stdin
 	os.Stdin = null
 	defer func() { os.Stdin = stdin }()
-	// Keep a regression away from the user's scratch file.
+	// Keep a regression away from the user's scratch file and settings.
 	t.Setenv("TUMI_FILE", filepath.Join(t.TempDir(), "scratch.tumi"))
+	t.Setenv("TUMI_CONFIG", filepath.Join(t.TempDir(), "config.json"))
 
 	if stdinIsTerminal() {
 		t.Fatalf("%s counted as a terminal", os.DevNull)
@@ -77,5 +81,68 @@ func TestPrintResultsGridOnlyOnATerminal(t *testing.T) {
 		if b.String() != c.want {
 			t.Errorf("grid=%v printed %q, want %q", c.grid, b.String(), c.want)
 		}
+	}
+}
+
+func TestLaunchDoc(t *testing.T) {
+	dir := t.TempDir()
+	last := filepath.Join(dir, "last.tumi")
+	if err := os.WriteFile(last, []byte("1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scratch := filepath.Join(dir, "scratch.tumi")
+	cases := []struct {
+		launch         config.Launch
+		lastFile, path string
+		blank          bool
+	}{
+		{config.LaunchScratch, last, scratch, false},
+		{config.LaunchLast, last, last, false},
+		{config.LaunchLast, filepath.Join(dir, "deleted.tumi"), scratch, false},
+		{config.LaunchLast, "", scratch, false},
+		{config.LaunchLast, dir, scratch, false}, // a directory is not a document
+		{config.LaunchBlank, last, "", true},
+	}
+	for _, c := range cases {
+		s := config.Default()
+		s.OnLaunch, s.LastFile = c.launch, c.lastFile
+		if path, blank := launchDoc(s, scratch); path != c.path || blank != c.blank {
+			t.Errorf("%s with last file %q: %q, blank %v; want %q, blank %v", c.launch, c.lastFile, path, blank, c.path, c.blank)
+		}
+	}
+}
+
+// stdout runs f and returns what it printed to os.Stdout.
+func stdout(t *testing.T, f func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved := os.Stdout
+	os.Stdout = w
+	f()
+	os.Stdout = saved
+	w.Close()
+	out, _ := io.ReadAll(r)
+	return string(out)
+}
+
+func TestPrintedResultsFollowTheMathSettings(t *testing.T) {
+	t.Setenv("TUMI_CONFIG", filepath.Join(t.TempDir(), "config.json"))
+	cache := t.TempDir() // fresh rates, so nothing is fetched
+	t.Setenv("TUMI_CACHE_DIR", cache)
+	fresh := `{"updated": "` + time.Now().Format(time.RFC3339) + `", "usd_per": {"EUR": 1.1}}`
+	if err := os.WriteFile(filepath.Join(cache, "rates.json"), []byte(fresh), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := config.Default()
+	s.Decimals, s.Thousands, s.Radians = 2, false, true
+	if err := config.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	got := stdout(t, func() { run([]string{"-e", `1234567 / 3\nsin(pi/2)`}) })
+	if want := "411522.33\n1.00\n"; got != want {
+		t.Errorf("printed %q, want %q", got, want)
 	}
 }

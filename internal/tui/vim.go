@@ -853,13 +853,15 @@ func runeKeys(s string) []tea.KeyMsg {
 // ---- ":" commands ----
 
 var exCommands = map[string]func(m *model) tea.Cmd{
-	"w":     func(m *model) tea.Cmd { m.saveNow(); return nil },
-	"q":     (*model).quit,
-	"wq":    (*model).writeQuit,
-	"x":     (*model).writeQuit,
-	"q!":    func(*model) tea.Cmd { return tea.Quit },
-	"rates": (*model).refreshRates,
-	"help":  func(m *model) tea.Cmd { m.openHelp(); return nil },
+	"w":        func(m *model) tea.Cmd { m.saveNow(); return nil },
+	"q":        (*model).quit,
+	"wq":       (*model).writeQuit,
+	"x":        (*model).writeQuit,
+	"q!":       func(*model) tea.Cmd { return tea.Quit },
+	"rates":    (*model).refreshRates,
+	"help":     func(m *model) tea.Cmd { m.openHelp(); return nil },
+	"settings": func(m *model) tea.Cmd { m.openDrawer(); return nil },
+	"set":      func(m *model) tea.Cmd { m.openDrawer(); return nil },
 }
 
 func (m *model) writeQuit() tea.Cmd {
@@ -1314,10 +1316,10 @@ func (m *model) commandLineKey(k tea.KeyMsg) tea.Cmd {
 // ---- status ----
 
 var vimHints = map[vimMode][]hint{
-	vimNormal:     {{"i insert", 2}, {"v select", 6}, {"u undo", 5}, {":w save", 4}, {"F1 help", 1}, {":q quit", 3}},
-	vimInsert:     {{"esc normal", 1}, {"^S save", 3}, {"^Y copy", 4}, {"F1 help", 2}, {"^Q quit", 5}},
-	vimVisual:     {{"d delete", 2}, {"y yank", 3}, {"c change", 4}, {"o other end", 5}, {"esc normal", 1}},
-	vimVisualLine: {{"d delete", 2}, {"y yank", 3}, {"c change", 4}, {"o other end", 5}, {"esc normal", 1}},
+	vimNormal:     {{"i insert", 3}, {"F2 settings", 1}, {"F1 help", 2}},
+	vimInsert:     {{"esc normal", 3}, {"F2 settings", 1}, {"F1 help", 2}},
+	vimVisual:     {{"d delete", 2}, {"y yank", 3}, {"c change", 4}, {"esc normal", 1}},
+	vimVisualLine: {{"d delete", 2}, {"y yank", 3}, {"c change", 4}, {"esc normal", 1}},
 	vimCommand:    {{"enter run", 1}, {"esc cancel", 2}},
 }
 

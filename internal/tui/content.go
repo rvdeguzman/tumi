@@ -118,6 +118,7 @@ var helpKeys = [][2]string{
 	{"^A ^E  home end", "line start / end"},
 	{"pgup pgdn", "page"},
 	{"F1  ^_  esc", "toggle this help"},
+	{"F2  ^O", "settings: vim keys, theme, decimals..."},
 	{"^Q  ^C", "save and quit"},
 }
 
@@ -133,6 +134,7 @@ var helpVimKeys = [][2]string{
 	{"v V  o", "select characters / lines, other end"},
 	{":w :q :wq :x :q!", "save, quit (q! without saving)"},
 	{":12  :rates  :help", "go to line, refresh rates, this help"},
+	{":settings  :set", "open the settings drawer"},
 }
 
 // helpDoc is the document of all cheat sheet examples, one header line per section.
@@ -160,16 +162,17 @@ func helpLines(results []calc.LineResult, width int, th *theme, vimKeys bool) []
 		}
 	}
 
+	text := th.panel[0].value
 	row := func(left, right string, accent bool) string {
 		head := "  " + left + strings.Repeat(" ", max(0, exprW-uniseg.StringWidth(left))) + "  "
 		if !accent || right == "" || uniseg.StringWidth(head+right) > width {
-			return truncateRight(head+right, width)
+			return text.Render(truncateRight(head+right, width))
 		}
-		return head + th.helpResult.Render(right)
+		return text.Render(head) + th.helpResult.Render(right)
 	}
 	heading := func(s string) string { return th.helpHeading.Render(truncateRight(s, width)) }
 
-	lines := []string{heading("tumi cheat sheet · ↑↓ scroll · esc closes"), ""}
+	lines := []string{th.panelTitle.Render(truncateRight("Cheat sheet · ↑↓ scroll · esc closes", width)), ""}
 	i := 0
 	for _, s := range helpSections {
 		lines = append(lines, heading(s.title))
@@ -177,7 +180,7 @@ func helpLines(results []calc.LineResult, width int, th *theme, vimKeys bool) []
 		for _, ex := range s.examples {
 			line := row(ex, results[i].Text, true)
 			if c := results[i].Color; c != "" && lipgloss.Width(line)+swatchW <= width {
-				line += lipgloss.NewStyle().Foreground(lipgloss.Color(c)).Render(" ██")
+				line += th.panel[0].fill.Foreground(lipgloss.Color(c)).Render(" ██")
 			}
 			lines = append(lines, line)
 			i++
@@ -197,20 +200,48 @@ func helpLines(results []calc.LineResult, width int, th *theme, vimKeys bool) []
 	return lines
 }
 
-// helpBoxChrome is the number of columns the help box border and padding add.
-const helpBoxChrome = 4
+// helpPanelChrome is the number of columns the help panel's borders and padding add.
+const helpPanelChrome = 6
+
+// helpWidth is the width of the cheat sheet text: the area inside the frame, less the panel
+// chrome and a margin column at each side, at most 96.
+func helpWidth(lay layout) int { return clamp(lay.innerW()-helpPanelChrome-2, 0, 96) }
 
 // helpVisible is how many cheat sheet lines fit in the document area.
 func helpVisible(lay layout) int { return max(0, lay.editH-2) }
 
-// renderHelp draws the cheat sheet box centred in the document area, starting at line top.
-func renderHelp(b *strings.Builder, lines []string, top int, lay layout, th *theme) {
+// renderHelp draws the cheat sheet from line top in a panel centred in the document area,
+// styled like the settings drawer, and returns lay.editH rows lay.innerW() wide.
+func renderHelp(lines []string, top int, lay layout, th *theme) []string {
+	rows := make([]string, lay.editH)
+	w, cw := lay.innerW(), helpWidth(lay)
 	visible := helpVisible(lay)
-	if visible == 0 || lay.width <= helpBoxChrome {
-		b.WriteString(strings.TrimSuffix(strings.Repeat(strings.Repeat(" ", lay.width)+"\n", lay.editH), "\n"))
-		return
+	if visible == 0 || cw == 0 {
+		var b strings.Builder
+		fill(&b, th.base, w)
+		for y := range rows {
+			rows[y] = b.String()
+		}
+		return rows
 	}
 	top = clamp(top, 0, max(0, len(lines)-visible))
-	box := th.helpBox.Render(strings.Join(lines[top:min(len(lines), top+visible)], "\n"))
-	b.WriteString(lipgloss.Place(lay.width, lay.editH, lipgloss.Center, lipgloss.Center, box))
+	x0 := (w - cw - helpPanelChrome) / 2
+	st := th.panel[0]
+	var b strings.Builder
+	for y := range rows {
+		b.Reset()
+		fill(&b, th.base, x0)
+		b.WriteString(th.panelBorder.Render("▏"))
+		fill(&b, st.fill, 2)
+		line := ""
+		if k := top + y - 1; y > 0 && y <= visible && k < len(lines) {
+			line = lines[k]
+		}
+		b.WriteString(line)
+		fill(&b, st.fill, cw-lipgloss.Width(line)+2)
+		b.WriteString(th.panelBorder.Render("▕"))
+		fill(&b, th.base, w-x0-cw-helpPanelChrome)
+		rows[y] = b.String()
+	}
+	return rows
 }
