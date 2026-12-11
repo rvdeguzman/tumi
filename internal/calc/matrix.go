@@ -523,21 +523,21 @@ func hqr(a [][]float64, n int) (wr, wi []float64, ok bool) {
 
 // matrixCells formats each entry like any number; an entry within 1e-12·max|entry| of zero
 // shows as 0, hiding rounding noise such as 1e-17 or -0.
-func matrixCells(m Matrix) []string {
+func matrixCells(m Matrix, o Options) []string {
 	tol := 1e-12 * m.maxAbs()
 	out := make([]string, len(m.Data))
 	for i, x := range m.Data {
 		if math.Abs(x) <= tol {
 			x = 0
 		}
-		out[i] = formatNum(x)
+		out[i] = o.num(x)
 	}
 	return out
 }
 
 // formatMatrix is the one-line form: [1, 2; 3, 4].
-func formatMatrix(m Matrix) string {
-	cells := matrixCells(m)
+func formatMatrix(m Matrix, o Options) string {
+	cells := matrixCells(m, o)
 	rows := make([]string, m.Rows)
 	for i := range rows {
 		rows[i] = strings.Join(cells[i*m.Cols:(i+1)*m.Cols], ", ")
@@ -547,11 +547,11 @@ func formatMatrix(m Matrix) string {
 
 // matrixGrid draws a matrix of 2+ rows with each column right-aligned, two spaces between
 // columns, inside ⎡ ⎤ / ⎢ ⎥ / ⎣ ⎦ brackets; nil for a single row.
-func matrixGrid(m Matrix) []string {
+func matrixGrid(m Matrix, o Options) []string {
 	if m.Rows < 2 {
 		return nil
 	}
-	cells := matrixCells(m)
+	cells := matrixCells(m, o)
 	widths := make([]int, m.Cols)
 	for i, c := range cells {
 		widths[i%m.Cols] = max(widths[i%m.Cols], len(c))

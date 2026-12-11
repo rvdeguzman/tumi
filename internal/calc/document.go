@@ -25,14 +25,19 @@ type env struct {
 
 	aggregate bool // the parse reads sum or avg, so its result stays out of the block
 
-	angle *BaseUnit // unit of plain trig arguments and inverse trig results: ° until a rad line
+	angle *BaseUnit // unit of plain trig arguments and inverse trig results; a deg or rad line switches it
+	opts  Options
 
 	calculus int // nesting of ddx/d2dx evaluations, which read trig arguments in radians
 	depth    int // nesting of user function and derivative evaluations
 }
 
-func evalDocument(r Rates, lines []string, now time.Time) []LineResult {
-	e := &env{now: now, rates: r, vars: map[string]Value{}, funcs: map[string]*userFn{}, money: map[string]*BaseUnit{}, angle: units.sym["°"]}
+func evalDocument(r Rates, o Options, lines []string, now time.Time) []LineResult {
+	angle := units.sym["°"]
+	if o.Radians {
+		angle = units.sym["rad"]
+	}
+	e := &env{now: now, rates: r, vars: map[string]Value{}, funcs: map[string]*userFn{}, money: map[string]*BaseUnit{}, angle: angle, opts: o}
 	out := make([]LineResult, len(lines))
 	for i, l := range lines {
 		out[i] = e.line(l)
@@ -91,10 +96,10 @@ func (e *env) line(s string) LineResult {
 		res.Err = err
 		return res
 	}
-	res.Text = formatValue(v, e.now.Location())
+	res.Text = e.opts.value(v, e.now.Location())
 	res.Color, _ = colorHex(v)
 	if v.Kind == KindMatrix {
-		res.Rows = matrixGrid(v.Mat)
+		res.Rows = matrixGrid(v.Mat, e.opts)
 	}
 	e.prev, e.hasPrev = v, true
 	if !e.aggregate {
@@ -404,7 +409,7 @@ func displayable(v Value) error {
 	switch v.Kind {
 	case KindNumber:
 		if v.Percent {
-			return finite(v.Num * 100) // what formatValue prints
+			return finite(v.Num * 100) // what Options.value prints
 		}
 		return finite(v.Num)
 	case KindMatrix:

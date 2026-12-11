@@ -8,24 +8,24 @@ import (
 	"time"
 )
 
-// formatValue renders a result; local is the user's zone, whose abbreviation is omitted.
-func formatValue(v Value, local *time.Location) string {
+// value renders a result; local is the user's zone, whose abbreviation is omitted.
+func (o Options) value(v Value, local *time.Location) string {
 	switch v.Kind {
 	case KindTime:
 		return formatTime(v, local)
 	case KindMatrix:
-		return formatMatrix(v.Mat)
+		return formatMatrix(v.Mat, o)
 	}
 	if v.Percent {
-		return formatNum(v.Num*100) + "%"
+		return o.num(v.Num*100) + "%"
 	}
 	if c, ok := colorHex(v); ok {
 		return c
 	}
 	if v.Format == FmtDec && len(v.Unit) > 0 && v.Unit[0].U.Currency != "" && v.Unit[0].Pow == 1 {
-		return unitText(v.Unit[1:], formatMoney(v.Num, v.Unit[0].U.Currency))
+		return unitText(v.Unit[1:], o.money(v.Num, v.Unit[0].U.Currency))
 	}
-	s := formatPlain(v.Num, v.Format)
+	s := o.plain(v.Num, v.Format)
 	if len(v.Unit) == 0 {
 		return s
 	}
@@ -44,7 +44,7 @@ var intBases = map[NumFormat]struct {
 	prefix string
 }{FmtHex: {16, "0x"}, FmtBin: {2, "0b"}, FmtOct: {8, "0o"}, FmtInt: {10, ""}, FmtColor: {16, "0x"}}
 
-func formatPlain(x float64, f NumFormat) string {
+func (o Options) plain(x float64, f NumFormat) string {
 	if f == FmtSci {
 		return formatSci(x)
 	}
@@ -53,7 +53,7 @@ func formatPlain(x float64, f NumFormat) string {
 			return formatInt(n, b.base, b.prefix)
 		}
 	}
-	return formatNum(x)
+	return o.num(x)
 }
 
 // wholeInt returns x as an int64 when it is a whole number, allowing float noise, in range.
@@ -90,22 +90,36 @@ func formatInt(n int64, base int, prefix string) string {
 	return s
 }
 
-// formatNum prints integers below 1e15 exactly; other numbers round to 10 significant digits
-// and at most 8 decimals. Thousands get separators; very large or tiny magnitudes switch to
-// scientific notation.
-func formatNum(x float64) string {
-	if ax := math.Abs(x); ax != 0 && !(ax < 1e15 && ax >= 1e-8) {
+// num prints a plain number. With auto decimals, integers below 1e15 print exactly and other
+// numbers round to 10 significant digits and at most 8 decimals; with fixed decimals every
+// number has exactly that many. Very large magnitudes, and with auto decimals very tiny ones,
+// switch to scientific notation.
+func (o Options) num(x float64) string {
+	ax := math.Abs(x)
+	if ax != 0 && !(ax < 1e15 && (ax >= 1e-8 || o.Decimals >= 0)) {
 		return formatSci(x)
 	}
+	if o.Decimals >= 0 {
+		return o.group(fixed(x, o.Decimals))
+	}
 	if x == math.Trunc(x) {
-		return group(trimZeros(strconv.FormatFloat(x, 'f', 0, 64)))
+		return o.group(trimZeros(strconv.FormatFloat(x, 'f', 0, 64)))
 	}
 	r := round10(x)
 	s := strconv.FormatFloat(r, 'f', -1, 64)
 	if _, frac, ok := strings.Cut(s, "."); ok && len(frac) > 8 {
 		s = strconv.FormatFloat(r, 'f', 8, 64)
 	}
-	return group(trimZeros(s))
+	return o.group(trimZeros(s))
+}
+
+// fixed prints x with exactly n decimals, without the sign of a value that rounds to zero.
+func fixed(x float64, n int) string {
+	s := strconv.FormatFloat(x, 'f', n, 64)
+	if strings.Trim(s, "-0.") == "" {
+		return strings.TrimPrefix(s, "-")
+	}
+	return s
 }
 
 func round10(x float64) float64 {
@@ -136,8 +150,12 @@ func formatSci(x float64) string {
 	return trimZeros(mant) + "e" + exp[:1] + digits
 }
 
-// group inserts thousands separators into the integer part of a decimal string.
-func group(s string) string {
+// group inserts thousands separators into the integer part of a decimal string when
+// o.Thousands is set.
+func (o Options) group(s string) string {
+	if !o.Thousands {
+		return s
+	}
 	sign := ""
 	if strings.HasPrefix(s, "-") {
 		sign, s = "-", s[1:]
@@ -157,18 +175,21 @@ func group(s string) string {
 	return sign + b.String()
 }
 
-// formatMoney renders $1,234.50, -$5, 20 CHF or 0.5 BTC. Fiat rounds to cents and shows no
-// decimals when that is whole; crypto rounds to 8 decimals.
-func formatMoney(x float64, code string) string {
+// money renders $1,234.50, -$5, 20 CHF or 0.5 BTC. With auto decimals fiat rounds to cents
+// and shows no decimals when that is whole, and crypto rounds to 8 decimals; fixed decimals
+// apply to every currency.
+func (o Options) money(x float64, code string) string {
 	ax := math.Abs(x)
 	var s string
 	switch {
 	case !(ax < 1e15):
 		s = formatSci(ax)
+	case o.Decimals >= 0:
+		s = o.group(strconv.FormatFloat(ax, 'f', o.Decimals, 64))
 	case cryptoCodes[code]:
-		s = group(trimZeros(strconv.FormatFloat(ax, 'f', 8, 64)))
+		s = o.group(trimZeros(strconv.FormatFloat(ax, 'f', 8, 64)))
 	default:
-		s = group(strings.TrimSuffix(strconv.FormatFloat(ax, 'f', 2, 64), ".00"))
+		s = o.group(strings.TrimSuffix(strconv.FormatFloat(ax, 'f', 2, 64), ".00"))
 	}
 	sign := ""
 	if x < 0 && strings.Trim(s, "0.,") != "" {

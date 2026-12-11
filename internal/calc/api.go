@@ -43,13 +43,27 @@ type LineResult struct {
 	Spans []Span
 }
 
+// Options set how documents evaluate and how results print.
+type Options struct {
+	Radians   bool // plain trig arguments are radians until a deg line; else degrees until a rad line
+	Decimals  int  // -1 keeps each result's own precision; 0 or more rounds numbers, quantities and money to exactly that many places
+	Thousands bool // group the integer digits of results as 1,234,567
+}
+
+// DefaultOptions are degrees, auto decimals and thousands separators.
+func DefaultOptions() Options { return Options{Decimals: -1, Thousands: true} }
+
 // Engine evaluates documents. It is not safe for concurrent use.
 type Engine struct {
 	rates Rates
+	opts  Options
 }
 
-// NewEngine returns an engine using r for currency conversion.
-func NewEngine(r Rates) *Engine { return &Engine{rates: r} }
+// NewEngine returns an engine using r for currency conversion and DefaultOptions.
+func NewEngine(r Rates) *Engine { return &Engine{rates: r, opts: DefaultOptions()} }
+
+// SetOptions replaces the options used by later evaluations.
+func (e *Engine) SetOptions(o Options) { e.opts = o }
 
 // SetRates replaces the currency rates used by later evaluations.
 func (e *Engine) SetRates(r Rates) { e.rates = r }
@@ -57,5 +71,5 @@ func (e *Engine) SetRates(r Rates) { e.rates = r }
 // EvalDocument evaluates every line in order; variables, prev, sum and avg flow top to bottom.
 // now is the current instant; now.Location() is the user's local zone. len(result) == len(lines).
 func (e *Engine) EvalDocument(lines []string, now time.Time) []LineResult {
-	return evalDocument(e.rates, lines, now)
+	return evalDocument(e.rates, e.opts, lines, now)
 }

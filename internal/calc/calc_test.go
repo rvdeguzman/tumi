@@ -870,6 +870,59 @@ func TestMatrixRows(t *testing.T) {
 	}
 }
 
+// Options change how a document evaluates and prints, and leave the base formats alone.
+func TestOptions(t *testing.T) {
+	def := DefaultOptions()
+	with := func(f func(*Options)) Options { o := def; f(&o); return o }
+	dec := func(n int) Options { return with(func(o *Options) { o.Decimals = n }) }
+	noGroup := with(func(o *Options) { o.Thousands = false })
+	rad := with(func(o *Options) { o.Radians = true })
+	rows := []struct {
+		opts  Options
+		lines []string
+		want  string // the last line's result
+	}{
+		{dec(2), []string{"1/3"}, "0.33"},
+		{dec(2), []string{"4"}, "4.00"},
+		{dec(0), []string{"2/3"}, "1"},
+		{dec(2), []string{"-0.001"}, "0.00"},
+		{dec(2), []string{"5 km in miles"}, "3.11 mi"},
+		{dec(2), []string{"50 as a % of 300"}, "16.67%"},
+		{dec(2), []string{"1234567.891"}, "1,234,567.89"},
+		{dec(2), []string{"[1 2; 3 4] / 3"}, "[0.33, 0.67; 1.00, 1.33]"},
+		{def, []string{"$5"}, "$5"},
+		{dec(2), []string{"$5"}, "$5.00"},
+		{dec(0), []string{"$1,234.56"}, "$1,235"},
+		{dec(4), []string{"€20 in USD"}, "$22.0000"},
+		{dec(2), []string{"0.123456789 BTC"}, "0.12 BTC"},
+		{dec(2), []string{"255 in hex"}, "0xFF"},
+		{dec(2), []string{"1e20"}, "1e+20"},
+		{dec(2), []string{"#ff8800"}, "#FF8800"},
+		{noGroup, []string{"1234567"}, "1234567"},
+		{noGroup, []string{"$1234567.5"}, "$1234567.50"},
+		{noGroup, []string{"[1000 1]"}, "[1000, 1]"},
+		{noGroup, []string{"0xFFFFFF in dec"}, "16777215"},
+		{def, []string{"sin(pi/2)"}, "0.02741213"},
+		{rad, []string{"sin(pi/2)"}, "1"},
+		{rad, []string{"asin(1)"}, "1.57079633 rad"},
+		{rad, []string{"deg", "sin(90)"}, "1"},
+		{def, []string{"rad", "sin(pi/2)"}, "1"},
+	}
+	for _, r := range rows {
+		e := NewEngine(testRate)
+		e.SetOptions(r.opts)
+		res := e.EvalDocument(r.lines, testNow)
+		if got := res[len(res)-1]; got.Err != nil || got.Text != r.want {
+			t.Errorf("%+v %q: got %q (err %v), want %q", r.opts, r.lines, got.Text, got.Err, r.want)
+		}
+	}
+	e := NewEngine(testRate)
+	e.SetOptions(dec(1))
+	if got := e.EvalDocument([]string{"[1 2; 3 4] / 3"}, testNow)[0].Rows; !reflect.DeepEqual(got, []string{"⎡0.3  0.7⎤", "⎣1.0  1.3⎦"}) {
+		t.Errorf("grid with 1 decimal: got %q", got)
+	}
+}
+
 // Color marks the results a swatch shows, and only those.
 func TestColorResults(t *testing.T) {
 	res := evalLines("#f80", "c = #ff0000", "c + #00f", "0xff8800", "#ffffff + 1", "#ff8800 in dec", "#ff0000 km")
