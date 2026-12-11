@@ -1,15 +1,27 @@
 #!/usr/bin/expect -f
 # Drives tumi for the README recording, regenerate with: make demo.
 set env(TUMI_FILE) "/tmp/tumi-demo.tumi"
+set env(TUMI_CONFIG) "/tmp/tumi-demo-config.json"
+# Bubble Tea asks the terminal for its background at startup, and nothing answers while
+# recording, which stalls tumi and swallows the first keys; termenv skips the query for a
+# tmux TERM, and COLORTERM keeps true color.
+set env(TERM) "tmux-256color"
+set env(COLORTERM) "truecolor"
+foreach v {NO_COLOR CI} { catch {unset env($v)} }
 file delete -force $env(TUMI_FILE)
+# A fixed theme, so the recording never waits on a terminal background query.
+set f [open $env(TUMI_CONFIG) w]
+puts $f {{"theme": "midnight"}}
+close $f
 spawn ./tumi
 
-# Waits ms milliseconds while relaying tumi's output to the recorder.
+# Waits ms milliseconds while relaying tumi's output to the recorder. Each step drains all
+# pending output: a themed frame is tens of kilobytes and arrives in 1 KB reads.
 proc pause {ms} {
     set end [expr {[clock milliseconds] + $ms}]
     while {[clock milliseconds] < $end} {
-        expect -timeout 0 -re ".+" {}
-        after 10
+        expect -timeout 0 -re ".+" { exp_continue }
+        after 1
     }
 }
 
@@ -36,6 +48,27 @@ type "now in Tokyo"
 type "Jan 31 + 1 month"
 type "255 in hex"
 type "mean(\[1 2 3 4\])"
+pause 2000
+
+# Settings apply as they change: dotted leaders on, then the Nord theme.
+proc key {k} {
+    send -- $k
+    pause 350
+}
+key "\033OQ"
+pause 600
+foreach k {j j j j j j j j} { key $k }
+pause 500
+key " "
+pause 900
+key k
+key k
+pause 400
+key " "
+pause 700
+key " "
+pause 1500
+key "\033"
 pause 2500
 send -- "\x11"
 expect eof

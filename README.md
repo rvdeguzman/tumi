@@ -15,7 +15,7 @@ tumi is a calculator notepad for the terminal, modeled on [Numi](https://numi.ap
 - Documents can use variables, labels, `prev`, `sum` and `avg`, functions, and trig with a degree or radian mode.
 - Numbers can show in hex, binary or color form, for example `255 in hex` or `#FF8800`.
 
-The editor has syntax highlighting, undo, clipboard copy, autosave and optional vim keys.
+The editor has syntax highlighting, undo, clipboard copy, autosave, optional vim keys, and a settings drawer (F2) whose changes apply as you make them: themes, a frame, dotted leaders, line numbers and number formatting.
 
 Here it works through a problem set next to the assignment in tmux:
 
@@ -36,7 +36,7 @@ make demo             # re-records docs/demo.gif and docs/math.gif (needs asciin
 ## Usage
 
 ```sh
-tumi                  # opens the scratch document
+tumi                  # opens the scratch document (or the last file, or a blank page; see Settings)
 tumi notes.tumi       # opens or creates a .tumi, .numi or .txt file
 tumi --demo           # opens a throwaway tour of every feature
 tumi --vim notes.tumi # edits with vim keys
@@ -47,12 +47,31 @@ cat sheet.txt | tumi  # prints one result per input line
 
 Press F1 in the editor to open the cheat sheet.
 
+### Settings
+
+Press F2 (or ctrl+o, or `:settings` with vim keys) to open the settings drawer on the right. Move with ↑↓ or j/k and change a value with space, enter or ←→. Each change applies at once and is saved; esc or F2 closes the drawer.
+
+| Group | Setting | Values |
+|---|---|---|
+| Editor | On launch | `scratch` (default), `last file`, or `blank`, a fresh document deleted on exit |
+| Editor | Vim keys | off (default) or on |
+| Editor | Line numbers | off (default) or on |
+| Math | Angle | `deg` (default) or `rad`, for trig on plain numbers; a `deg` or `rad` line still switches |
+| Math | Decimals | `auto` (default), or 0, 2 or 4 fixed places |
+| Math | Thousands separators | on (default) or off |
+| Appearance | Theme | `auto` (default; follows the terminal background), `midnight`, `paper`, `nord`, `catppuccin` |
+| Appearance | Frame | `none` (default) or `rounded`, a border with the file name and rates |
+| Appearance | Leaders | off (default) or on, dotted leaders from each line to its result |
+
+Settings live in `<user config dir>/tumi/config.json`, or in `$TUMI_CONFIG`. The math settings also apply to `tumi EXPR`, `tumi -e` and piped input. `--vim`, `--no-vim` and `TUMI_VIM` override the saved vim keys setting for one run without changing it. A build with `VIM=1` starts with vim keys on; once the settings file exists, the saved setting wins.
+
 ### Environment
 
-| Variable    | Effect |
-|-------------|--------|
-| `TUMI_FILE` | Sets the scratch document path. The default is `<user config dir>/tumi/scratch.tumi`. |
-| `TUMI_VIM`  | `1` turns vim keys on, and `0` turns them off. |
+| Variable      | Effect |
+|---------------|--------|
+| `TUMI_FILE`   | Sets the scratch document path. The default is `<user config dir>/tumi/scratch.tumi`. |
+| `TUMI_CONFIG` | Sets the settings file path. The default is `<user config dir>/tumi/config.json`. |
+| `TUMI_VIM`    | `1` turns vim keys on, and `0` turns them off, for this run. |
 
 ## Cheat sheet
 

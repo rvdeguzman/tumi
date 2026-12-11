@@ -1,9 +1,14 @@
 #!/usr/bin/expect -f
 # Records tumi solving a problem set next to the assignment in tmux, regenerate with: make demo.
 set env(TUMI_FILE) "/tmp/tumi-math.tumi"
+set env(TUMI_CONFIG) "/tmp/tumi-math-config.json"
 set env(TERM) "xterm-256color"
 foreach v {NO_COLOR CI} { catch {unset env($v)} }
 file delete -force $env(TUMI_FILE)
+# A fixed theme, so the recording never waits on a terminal background query.
+set f [open $env(TUMI_CONFIG) w]
+puts $f {{"theme": "midnight"}}
+close $f
 catch {exec tmux -L tumidemo kill-server}
 # Pass tmux's output through untouched: a cooked tty turns its bare \n into \r\n.
 stty raw -echo
